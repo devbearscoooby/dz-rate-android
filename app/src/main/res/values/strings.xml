@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DZ Rate</string>
+    <string name="widget_title">DZ Rate</string>
+    <string name="widget_updated">Updated</string>
+    <string name="widget_gold_24k">24K</string>
+    <string name="widget_gold_21k">21K</string>
+    <string name="widget_gold_18k">18K</string>
+    <string name="widget_empty">—</string>
+    <string name="widget_eur">EUR  — / —</string>
+    <string name="widget_usd">USD  — / —</string>
+    <string name="widget_description">Gold and EUR/USD parallel rates</string>
+</resources>

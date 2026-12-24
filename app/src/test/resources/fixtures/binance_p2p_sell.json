@@ -1,0 +1,1 @@
+{"code":"000000","message":null,"data":[{"adv":{"price":"269.60"},"advertiser":{"nickName":"a"}},{"adv":{"price":"272.00"},"advertiser":{"nickName":"b"}},{"adv":{"price":"272.10"},"advertiser":{"nickName":"c"}},{"adv":{"price":"272.20"},"advertiser":{"nickName":"d"}},{"adv":{"price":"289.90"},"advertiser":{"nickName":"outlier"}}],"success":true}

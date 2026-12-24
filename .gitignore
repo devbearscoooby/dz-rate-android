@@ -1,0 +1,42 @@
+# Gradle / Android build output
+.gradle/
+.kotlin/
+build/
+app/build/
+local.properties
+*.apk
+*.aab
+*.iml
+.idea/
+
+# OS / editor junk
+.DS_Store
+Thumbs.db
+*.swp
+*~
+
+# Release signing material (never commit keystores or passwords)
+keystore.properties
+*.jks
+*.keystore
+*.p12
+
+# Runtime/downloaded data (must stay local, never in git)
+/data/
+/backups/
+rates.db
+rates.db-*
+*.db-wal
+*.db-shm
+.update.lock
+*.tmp
+
+# Legacy Python cache if any
+__pycache__/
+*.py[cod]
+.venv/
+
+# Never commit runtime/local databases; the curated public seed is the only tracked DB.
+app/src/main/assets/*.db
+app/src/main/assets/*.db-*
+!app/src/main/assets/rates-seed.db

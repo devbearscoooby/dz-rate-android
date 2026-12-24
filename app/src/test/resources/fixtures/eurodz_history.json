@@ -1,0 +1,6 @@
+{"rates": {}, "histo": [
+  {"date": "2016-01-01", "buyRate": 174.5, "sellRate": 174.5, "officialBuyRate": 117.4207, "officialSellRate": 119.7691},
+  {"date": "2016-01-02", "buyRate": 176, "sellRate": 178, "officialBuyRate": 117.4189, "officialSellRate": 119.7672},
+  {"date": "2026-05-31", "buyRate": 275.5, "sellRate": 278, "officialBuyRate": 154.4005, "officialSellRate": 154.4005, "usdBuyRate": 235, "usdSellRate": 237, "gbpBuyRate": 311, "gbpSellRate": 315},
+  {"date": "2026-06-01", "buyRate": 276, "sellRate": 278, "usdBuyRate": 234, "usdSellRate": 236}
+]}
