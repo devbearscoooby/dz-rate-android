@@ -793,7 +793,31 @@ object Strings {
                 "Plus %d devises mondiales en taux croisés équivalents officiels dérivés (non publiés par la BoA)",
             "All world currencies · rates per 1 unit in DZD" to "Toutes les devises mondiales · taux pour 1 unité en DZD",
             "Derived official-equivalent cross-rates · not Bank of Algeria publications" to
-                "Taux croisés équivalents officiels dérivés · pas des publications de la Banque d'Algérie"
+                "Taux croisés équivalents officiels dérivés · pas des publications de la Banque d'Algérie",
+            "Notifications are blocked — enable them in system settings" to
+                "Les notifications sont bloquées — activez-les dans les paramètres système",
+            "Notifications are blocked" to "Notifications bloquées",
+            "Enable them in system settings to receive rate alerts." to
+                "Activez-les dans les paramètres système pour recevoir les alertes de taux.",
+            "Open settings" to "Ouvrir les paramètres",
+            "Back" to "Retour",
+            "Crypto & cards" to "Crypto et cartes",
+            "Official rate from %s · %s" to "Taux officiel de %s · %s",
+            "Official rate only · parallel not published" to
+                "Taux officiel uniquement · parallèle non publié",
+            "1 %s = %s DZD official only" to "1 %s = %s DZD officiel uniquement",
+            "parallel rate not published" to "taux parallèle non publié",
+            "not published by the Bank of Algeria" to "non publié par la Banque d'Algérie",
+            "Some sources are degraded" to "Certaines sources sont dégradées",
+            "Price chart · %d points" to "Graphique des prix · %d points",
+            "degraded · %d failed" to "dégradée · %d échec(s)",
+            "%d failed" to "%d échec(s)",
+            "Last success %s" to "Dernier succès %s",
+            "No recent success" to "Aucun succès récent",
+            "%s: %s to %s DZD%s" to "%s : %s à %s DZD%s",
+            "%s · Official BoA" to "%s · BoA officiel",
+            "Derived from BoA official USD/DZD × CC0 currency-api USD cross-rates. " to
+                "Dérivé du taux officiel USD/DZD de la BoA × taux croisés USD currency-api (CC0). "
         ),
         AR to mapOf(
             "World currencies" to "العملات العالمية",
@@ -830,10 +854,54 @@ object Strings {
                 "إضافة %d عملة عالمية كأسعار تقاطع مكافئة رسمية مشتقة (غير منشورة من بنك الجزائر)",
             "All world currencies · rates per 1 unit in DZD" to "كل العملات العالمية · الأسعار لكل وحدة بالدينار",
             "Derived official-equivalent cross-rates · not Bank of Algeria publications" to
-                "أسعار تقاطع مكافئة رسمية مشتقة · ليست منشورات بنك الجزائر"
+                "أسعار تقاطع مكافئة رسمية مشتقة · ليست منشورات بنك الجزائر",
+            "Notifications are blocked — enable them in system settings" to
+                "الإشعارات محظورة — فعّلها من إعدادات النظام",
+            "Notifications are blocked" to "الإشعارات محظورة",
+            "Enable them in system settings to receive rate alerts." to
+                "فعّلها من إعدادات النظام لتلقّي تنبيهات الأسعار.",
+            "Open settings" to "فتح الإعدادات",
+            "Back" to "رجوع",
+            "Crypto & cards" to "العملات الرقمية والبطاقات",
+            "Official rate from %s · %s" to "السعر الرسمي من %s · %s",
+            "Official rate only · parallel not published" to
+                "السعر الرسمي فقط · الموازي غير منشور",
+            "1 %s = %s DZD official only" to "1 %s = %s دج رسمي فقط",
+            "parallel rate not published" to "السعر الموازي غير منشور",
+            "not published by the Bank of Algeria" to "غير منشور من بنك الجزائر",
+            "Some sources are degraded" to "بعض المصادر متدهورة",
+            "Price chart · %d points" to "مخطط الأسعار · %d نقاط",
+            "degraded · %d failed" to "متدهور · %d فشل",
+            "%d failed" to "%d فشل",
+            "Last success %s" to "آخر نجاح %s",
+            "No recent success" to "لا نجاح حديث",
+            "%s: %s to %s DZD%s" to "%s: %s إلى %s دج%s",
+            "%s · Official BoA" to "%s · بنك الجزائر الرسمي",
+            "Derived from BoA official USD/DZD × CC0 currency-api USD cross-rates. " to
+                "مشتق من سعر الصرف الرسمي USD/DZD لبنك الجزائر × أسعار التقاطع USD من currency-api (CC0). "
         )
     )
 
     private fun mapOfEntries(vararg pairs: Pair<String, String>): Map<String, String> =
         pairs.toMap()
+
+    /** All short UI keys available for [lang] (used by localization completeness tests). */
+    fun translationKeys(lang: String): Set<String> {
+        val code = normalize(lang)
+        return (TRANSLATIONS[code]?.keys ?: emptySet()) +
+            (EXTRA_TRANSLATIONS[code]?.keys ?: emptySet())
+    }
+
+    /** All long-form document keys (`method`, `privacy`, `license`) for [lang]. */
+    fun longTextKeys(lang: String): Set<String> {
+        val code = normalize(lang)
+        return if (code == EN) LONG_EN.keys else LONG_TR[code]?.keys ?: emptySet()
+    }
+
+    /** Raw translated template; falls back to the English key when missing. */
+    fun template(key: String, lang: String): String {
+        val code = normalize(lang)
+        if (code == EN) return key
+        return TRANSLATIONS[code]?.get(key) ?: EXTRA_TRANSLATIONS[code]?.get(key) ?: key
+    }
 }

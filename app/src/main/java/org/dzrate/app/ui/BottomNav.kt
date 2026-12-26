@@ -59,6 +59,7 @@ class NavItem(
         gravity = Gravity.CENTER_HORIZONTAL
         isClickable = true
         isFocusable = true
+        contentDescription = entry.label
         Ui.applyRipple(this)
 
         pill = FrameLayout(context)
@@ -86,6 +87,7 @@ class NavItem(
 
     fun setActive(active: Boolean, animate: Boolean = true) {
         this.active = active
+        isSelected = active
         pill.background = if (active) Ui.roundedBg(Ui.c("primary_soft"), 15f) else null
         iconView.typeface = if (active) {
             Ui.assetIconFont(true)

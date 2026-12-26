@@ -3,13 +3,17 @@ package org.dzrate.app.core
 import org.dzrate.app.data.DbStats
 import org.dzrate.app.data.FxSnap
 import org.dzrate.app.data.GoldSnap
+import org.dzrate.app.data.SourceHealth
 import org.dzrate.app.data.Store
 import org.dzrate.app.data.UpdateLock
 import java.io.File
 import java.io.InputStream
+import java.net.URI
 import java.util.Locale
 import java.util.concurrent.Callable
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
 
 data class FxItem(
     val code: String,
@@ -61,7 +65,9 @@ data class Dashboard(
     val freshness: Map<String, Freshness>,
     val stats: DbStats,
     val alerts: List<String>,
-    val crypto: List<CryptoItem> = emptyList()
+    val crypto: List<CryptoItem> = emptyList(),
+    /** Per-source failure streaks from fetch_log; degraded sources never block healthy ones. */
+    val sourceHealth: Map<String, SourceHealth> = emptyMap()
 )
 
 data class SeriesPoint(
@@ -91,6 +97,37 @@ data class SyncSummary(
     val error: String? = null,
     val busy: Boolean = false
 )
+
+/**
+ * Bounds concurrent requests per host (domain) while allowing different hosts
+ * to proceed in parallel across the shared sync worker pool.
+ */
+class HostLimiter(private val maxPerHost: Int = 3) {
+    private val permits = ConcurrentHashMap<String, Semaphore>()
+
+    fun hostOf(url: String): String = try {
+        URI(url).host?.lowercase(Locale.US) ?: url
+    } catch (_: Exception) {
+        url
+    }
+
+    fun <T> withPermit(url: String, block: () -> T): T {
+        val semaphore = permits.computeIfAbsent(hostOf(url)) {
+            Semaphore(maxPerHost.coerceAtLeast(1), true)
+        }
+        try {
+            semaphore.acquire()
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw e
+        }
+        try {
+            return block()
+        } finally {
+            semaphore.release()
+        }
+    }
+}
 
 /** Shared data layer: sync, dashboard/series, alerts and seed bootstrap. */
 object Logic {
@@ -138,6 +175,9 @@ object Logic {
 
     fun sourceUrls(): List<Pair<String, String>> = sourceRequests().map { it.key to it.url }
 
+    private const val MAX_PER_HOST = 3
+    private val NO_QUOTE_RE = Regex("^[A-Z]{3}: no current quote parsed")
+
     private data class FetchOutcome(val key: String, val page: String?, val error: String?)
 
     fun fetchPages(
@@ -170,7 +210,10 @@ object Logic {
             }
             return Pair(pages, errors)
         }
-        // Default sync: fetch all independent pages concurrently (one connection per source page).
+        // Default sync: fetch all independent pages concurrently (one connection
+        // per source page), capped at 3 concurrent requests per host so a source
+        // with many pages never starves the other domains in the 12-worker pool.
+        val hostLimiter = HostLimiter(MAX_PER_HOST)
         val pool = Executors.newFixedThreadPool(minOf(12, reqs.size)) { r ->
             Thread(r, "dzrate-fetch").apply { isDaemon = true }
         }
@@ -178,7 +221,7 @@ object Logic {
             val futures = reqs.map { req ->
                 pool.submit(Callable {
                     try {
-                        val text = run(req)
+                        val text = hostLimiter.withPermit(req.url) { run(req) }
                         if (text.isNotEmpty()) FetchOutcome(req.key, text, null)
                         else FetchOutcome(req.key, null, "${req.key}: empty response")
                     } catch (e: Exception) {
@@ -440,13 +483,56 @@ object Logic {
         }
     }
 
-    private fun recordFailure(dbPath: String, started: String, sourceLabel: String, msg: String) {
+    /**
+     * Health rows are recorded per real observation source so the UI can show
+     * which source is failing without hiding healthy sources. Unknown errors
+     * stay in the aggregate error list instead of being attributed randomly.
+     */
+    private fun classifySource(msg: String): String? {
+        val m = msg.trim()
+        return when {
+            m.startsWith("exdz") || m.startsWith("exchangedz") -> "exchangedz"
+            m.startsWith("coursdevise") -> "coursdevise"
+            m.startsWith("eurodz") -> "eurodz"
+            m.startsWith("world_fx") || m.startsWith("world_cross") -> "world_cross"
+            m.startsWith("binance_p2p") -> "binance_p2p"
+            NO_QUOTE_RE.containsMatchIn(m) -> "exchangedz"
+            else -> null
+        }
+    }
+
+    private data class SourceOutcome(val source: String, val ok: Boolean, val error: String)
+
+    private fun outcomeFor(
+        source: String,
+        errors: List<String>,
+        producedSources: Set<String>
+    ): SourceOutcome {
+        val own = errors.filter { classifySource(it) == source }
+        val hasData = source in producedSources
+        val ok = own.isEmpty() && hasData
+        val err = when {
+            ok -> ""
+            own.isNotEmpty() -> own.joinToString("; ").take(500)
+            else -> "no data produced"
+        }
+        return SourceOutcome(source, ok, err)
+    }
+
+    private fun recordSourceOutcomes(dbPath: String, started: String, outcomes: List<SourceOutcome>) {
         if (!File(dbPath).exists()) return
         try {
             val db = Store.open(dbPath)
             try {
                 Store.initDb(db)
-                Store.recordFetch(db, started, nowAlgiersIso(), "error", sourceLabel, error = msg)
+                val finished = nowAlgiersIso()
+                for (o in outcomes) {
+                    Store.recordFetch(
+                        db, started, finished,
+                        if (o.ok) "ok" else "error", o.source,
+                        notes = "source_result", error = o.error
+                    )
+                }
             } finally {
                 db.close()
             }
@@ -473,10 +559,14 @@ object Logic {
         val base = SyncSummary(
             fetchDate = fetchDate, errors = errors, pages = pages.size
         )
+        val producedSources = (live + hist).map { it.source }.toSet()
+        val outcomes = listOf(
+            "exchangedz", "coursdevise", "eurodz", "world_cross", "binance_p2p"
+        ).map { outcomeFor(it, errors, producedSources) }
         if (!corePresent(live)) {
             var msg = "No complete core FX quote (EUR/USD/GBP/CAD)"
             if (errors.isNotEmpty()) msg += ": " + errors.take(4).joinToString("; ")
-            recordFailure(dbPath, started, "sync", msg)
+            recordSourceOutcomes(dbPath, started, outcomes)
             return base.copy(error = msg)
         }
         val fx = LinkedHashMap<String, QuoteSummary>()
@@ -505,11 +595,19 @@ object Logic {
                     val pair = Store.insertMany(db, live + hist, fetchDate, nowUtcIso())
                     inserted = pair.first
                     skipped = pair.second
-                    val notes = "inserted=$inserted skipped=$skipped; " + errors.take(6).joinToString("; ")
-                    Store.recordFetch(
-                        db, started, nowAlgiersIso(), "ok", "exchangedz+coursdevise+eurodz",
-                        notes = notes, error = errors.take(6).joinToString("; ")
-                    )
+                    val finished = nowAlgiersIso()
+                    for (o in outcomes) {
+                        val notes = if (o.source == "exchangedz") {
+                            "inserted=$inserted skipped=$skipped"
+                        } else {
+                            "source_result"
+                        }
+                        Store.recordFetch(
+                            db, started, finished,
+                            if (o.ok) "ok" else "error", o.source,
+                            notes = notes, error = o.error
+                        )
+                    }
                 } finally {
                     db.close()
                 }
@@ -905,7 +1003,7 @@ object Logic {
                 }
                 Dashboard(
                     false, day, nowAlgiersIso(), fx, gold, freshness,
-                    Store.dbStats(db), alerts, crypto
+                    Store.dbStats(db), alerts, crypto, Store.sourceHealth(db)
                 )
             } finally {
                 db.close()
@@ -925,6 +1023,16 @@ object Logic {
         val today: String, val mtime: Long, val size: Long
     )
 
+    /**
+     * Small access-ordered LRU (max 8 entries) of computed chart series.
+     *
+     * Cache-key assumptions: a series depends on the database path (canonical
+     * base-name resolved by the caller), the normalised label, the day window,
+     * the reference "today" date, and the DB file's mtime+size. Any write to
+     * the database reliably changes mtime/length (including WAL checkpoints
+     * that back up/restore), so stale series are never served; concurrent
+     * access is guarded by synchronizing on [seriesCache].
+     */
     private val seriesCache = object : LinkedHashMap<SeriesKey, Pair<String, List<SeriesPoint>>>(8, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<SeriesKey, Pair<String, List<SeriesPoint>>>?): Boolean =
             size > 8

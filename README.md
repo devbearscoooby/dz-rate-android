@@ -101,7 +101,7 @@ See [`ATTRIBUTION.md`](ATTRIBUTION.md) and [`THIRD_PARTY_NOTICES.md`](THIRD_PART
 DZ Rate is written in **Kotlin** directly on the **Android SDK** — plain Android Views, a custom Canvas chart, `SQLiteDatabase` and `HttpURLConnection`. No AndroidX, no Jetpack Compose, no WebView, no third-party runtime SDKs.
 
 - **minSdk:** 24 (Android 7.0)
-- **targetSdk / compileSdk:** 34
+- **targetSdk / compileSdk:** 35
 - **Toolchain:** Kotlin 2.1.20, AGP 8.11.0, Gradle 8.14.3 (pinned wrapper)
 - **Release builds:** R8 minification and resource shrinking; signed APKs are published automatically on `v*` tags
 
@@ -120,6 +120,12 @@ The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. Python 
 
 ```sh
 python3 -m unittest discover -s scripts/tests -q
+```
+
+Live upstream endpoints can be checked manually (never as part of offline tests):
+
+```sh
+python3 scripts/smoke_sources.py --json
 ```
 
 ### Release signing

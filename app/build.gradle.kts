@@ -29,15 +29,15 @@ val hasReleaseSigning = releaseStoreFile != null &&
 
 android {
     namespace = "org.dzrate.app"
-    compileSdk = 34
+    compileSdk = 35
     buildToolsVersion = "37.0.0"
 
     defaultConfig {
         applicationId = "org.dzrate.app"
         minSdk = 24
-        targetSdk = 34
-        versionCode = 1
-        versionName = "0.0.1"
+        targetSdk = 35
+        versionCode = 2
+        versionName = "0.0.2"
     }
 
     signingConfigs {

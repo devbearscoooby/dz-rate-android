@@ -21,7 +21,7 @@ class SettingsScreen(private val app: MainActivity) {
         root.orientation = LinearLayout.VERTICAL
         root.setBackgroundColor(Ui.c("bg"))
         root.isClickable = true
-        val back = Ui.iconButton("arrow_back") { app.closeSettings() }
+        val back = Ui.iconButton("arrow_back", contentDesc = tr("Back")) { app.closeSettings() }
         root.addView(
             Ui.topBar("Settings", "Appearance, alerts & data", leading = back),
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -46,11 +46,9 @@ class SettingsScreen(private val app: MainActivity) {
                 SegOption("light", "Light", "light_mode"),
                 SegOption("dark", "Dark", "dark_mode")
             ),
-            mode, 42
+            mode, 48
         ) { key -> app.setThemeMode(key) }
-        appear.addView(themeSeg, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(42)
-        ).apply { topMargin = Ui.dp(8) })
+        appear.addView(themeSeg, Ui.lpMatchWrap(top = 8))
         appear.addView(Ui.divider("border", 8, 4))
         appear.addView(
             settingRow(
@@ -76,11 +74,9 @@ class SettingsScreen(private val app: MainActivity) {
                 SegOption(Strings.FR, "Français"),
                 SegOption(Strings.AR, "العربية")
             ),
-            currentLang, 42
+            currentLang, 48
         ) { code -> app.setLanguage(code) }
-        appear.addView(langSeg, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(42)
-        ))
+        appear.addView(langSeg, Ui.lpMatchWrap())
         content.addView(appear, Ui.lpMatchWrap(bottom = 12))
 
         // --------------------------------------------------- notifications
@@ -100,9 +96,22 @@ class SettingsScreen(private val app: MainActivity) {
             Ui.lpMatchWrap(top = 8)
         )
         val testBtn = Ui.softButton(
-            "Send test notification", "notifications_active", "outline", 38
+            "Send test notification", "notifications_active", "outline", 48
         ) { app.testNotification() }
         notify.addView(testBtn, Ui.lpMatchWrap(top = 8))
+        if (app.notificationPermissionPermanentlyDenied()) {
+            notify.addView(
+                Ui.notice(
+                    "warning",
+                    tr("Notifications are blocked"),
+                    tr("Enable them in system settings to receive rate alerts."),
+                    iconName = "notifications_off",
+                    actionText = "Open settings",
+                    onAction = { app.openNotificationSettings() }
+                ),
+                Ui.lpMatchWrap(top = 8)
+            )
+        }
         val note = Ui.text(
             "Uses Android local notifications only. No push servers or third-party services.",
             10.5f, "regular", Ui.c("text3")
@@ -136,31 +145,34 @@ class SettingsScreen(private val app: MainActivity) {
             strip.addView(cell, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         }
         datac.addView(strip, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(58)
-        ).apply { topMargin = Ui.dp(10) })
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply {
+            topMargin = Ui.dp(10)
+            strip.minimumHeight = Ui.dp(58)
+        })
 
-        val actions = Ui.hbox(8)
-        actions.addView(Ui.softButton("Sync now", "sync", "tonal", 38) { app.syncNow() })
-        actions.addView(Ui.softButton("Share summary", "share", "outline", 38) {
+        val actions = FlowLayout(app, 8f)
+        actions.addView(Ui.softButton("Sync now", "sync", "tonal", 48) { app.syncNow() })
+        actions.addView(Ui.softButton("Share summary", "share", "outline", 48) {
             app.shareText(tr("DZ Rate market summary"), app.marketSummary())
         })
         datac.addView(actions, Ui.lpMatchWrap(top = 10))
-        val exportRow = Ui.hbox(8)
-        exportRow.addView(Ui.softButton("Export CSV", "get_app", "outline", 38) {
+        val exportRow = FlowLayout(app, 8f)
+        exportRow.addView(Ui.softButton("Export CSV", "get_app", "outline", 48) {
             app.exportCsv()
         })
         exportRow.addView(
-            Ui.softButton("Copy", "content_copy", "ghost", 38) {
+            Ui.softButton("Copy", "content_copy", "ghost", 48) {
                 app.exportCsv(copyPath = true)
             }
         )
         datac.addView(exportRow, Ui.lpMatchWrap(top = 8))
-        val exportRow2 = Ui.hbox(8)
-        exportRow2.addView(Ui.softButton("Share CSV", "share", "outline", 38) {
+        val exportRow2 = FlowLayout(app, 8f)
+        exportRow2.addView(Ui.softButton("Share CSV", "share", "outline", 48) {
             app.exportCsv(share = true)
         })
         exportRow2.addView(
-            Ui.softButton("Save to device", "download", "ghost", 38) {
+            Ui.softButton("Save to device", "download", "ghost", 48) {
                 app.exportCsv()
             }
         )
@@ -188,11 +200,9 @@ class SettingsScreen(private val app: MainActivity) {
                 SegOption("12", "12 hours"),
                 SegOption("24", "24 hours")
             ),
-            intervalHours.toString(), 36
+            intervalHours.toString(), 48
         ) { key -> app.setBackgroundSyncHours(key.toIntOrNull() ?: 12) }
-        datac.addView(intervalSeg, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(36)
-        ).apply { topMargin = Ui.dp(6) })
+        datac.addView(intervalSeg, Ui.lpMatchWrap(top = 6))
         datac.addView(Ui.divider("border", 10, 8))
         val sub = LinearLayout(app)
         sub.orientation = LinearLayout.VERTICAL
@@ -209,19 +219,21 @@ class SettingsScreen(private val app: MainActivity) {
             row.addView(circle, LinearLayout.LayoutParams(Ui.dp(24), Ui.dp(24)).apply {
                 marginEnd = Ui.dp(10)
             })
-            row.addView(
+            val col = LinearLayout(app)
+            col.orientation = LinearLayout.VERTICAL
+            col.addView(
                 Ui.text(Const.SOURCE_LABELS[src] ?: src, 11.5f, "semibold", Ui.c("text")),
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                Ui.lpMatchWrap()
             )
-            val right = Ui.text(
-                tr("Last data %s", Presenter.friendlyDay(last)) + " · " + tr("fetched %s", fetched),
-                10f, "medium", Ui.c("text3"), Gravity.END
-            )
-            right.isSingleLine = true
-            right.ellipsize = TextUtils.TruncateAt.END
-            row.addView(right, LinearLayout.LayoutParams(Ui.dp(190), ViewGroup.LayoutParams.WRAP_CONTENT))
+            val statusText = tr(
+                "Last data %s", Presenter.friendlyDay(last)
+            ) + " · " + tr("fetched %s", fetched)
+            val statusTv = Ui.text(statusText, 10f, "medium", Ui.c("text3"))
+            statusTv.setLineSpacing(Ui.dp(1f), 1.1f)
+            col.addView(statusTv, Ui.lpMatchWrap(top = 2))
+            row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             sub.addView(row, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(26)
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = Ui.dp(6) })
         }
         datac.addView(sub, Ui.lpMatchWrap())
@@ -300,6 +312,7 @@ class SettingsScreen(private val app: MainActivity) {
         row.orientation = LinearLayout.HORIZONTAL
         row.gravity = Gravity.CENTER_VERTICAL
         row.setPadding(0, Ui.dp(6), 0, Ui.dp(6))
+        row.minimumHeight = Ui.dp(48)
         val circle = Ui.circleIcon(iconName, 32, iconBg, iconFg, 10f, 17f)
         row.addView(circle, LinearLayout.LayoutParams(Ui.dp(32), Ui.dp(32)).apply {
             marginEnd = Ui.dp(10)

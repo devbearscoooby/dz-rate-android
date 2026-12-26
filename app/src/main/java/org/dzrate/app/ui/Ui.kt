@@ -102,7 +102,13 @@ object Ui {
 
     fun dp(v: Float): Float = v * appContext.resources.displayMetrics.density
     fun dp(v: Int): Int = dp(v.toFloat()).toInt()
-    fun sp(v: Float): Float = v * appContext.resources.displayMetrics.scaledDensity
+    /** Height that grows modestly with the user's font scale (capped at 1.5x). */
+    fun scaledDp(v: Int): Int {
+        val scale = appContext.resources.configuration.fontScale.coerceIn(1f, 1.5f)
+        return dp((v * scale).toInt())
+    }
+    fun sp(v: Float): Float =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v, appContext.resources.displayMetrics)
 
     fun typeface(weight: String): Typeface {
         val key = if (fonts.containsKey(weight)) weight else "regular"
@@ -208,6 +214,11 @@ object Ui {
         return tv
     }
 
+    private val MIRRORED_ICONS = setOf(
+        "arrow_back", "arrow_forward", "chevron_left", "chevron_right",
+        "east", "west", "send", "logout", "login", "reply", "undo", "redo"
+    )
+
     fun icon(name: String, sizeDp: Float, color: Int, filled: Boolean = true): TextView {
         val tv = TextView(appContext)
         tv.text = iconChar(name)
@@ -216,6 +227,7 @@ object Ui {
         tv.setTextColor(color)
         tv.gravity = Gravity.CENTER
         tv.includeFontPadding = false
+        if (org.dzrate.app.core.Strings.isRtl && name in MIRRORED_ICONS) tv.scaleX = -1f
         tv.layoutParams = LinearLayout.LayoutParams(dp(sizeDp).toInt(), dp(sizeDp).toInt())
         return tv
     }
@@ -256,10 +268,9 @@ object Ui {
                 val s = dp(spacingDp)
                 setOnHierarchyChangeListener(object : ViewGroup.OnHierarchyChangeListener {
                     override fun onChildViewAdded(parent: View?, child: View?) {
-                        (child?.layoutParams as? LinearLayout.LayoutParams)?.let {
-                            val p = parent as? ViewGroup
-                            if (p != null && child != null && p.indexOfChild(child) > 0) it.marginStart = s
-                        }
+                        val lp = child?.layoutParams as? LinearLayout.LayoutParams ?: return
+                        val p = parent as? ViewGroup ?: return
+                        if (p.indexOfChild(child) > 0) lp.marginStart = s
                     }
                     override fun onChildViewRemoved(parent: View?, child: View?) {}
                 })
@@ -273,10 +284,9 @@ object Ui {
             val s = dp(spacingDp)
             setOnHierarchyChangeListener(object : ViewGroup.OnHierarchyChangeListener {
                 override fun onChildViewAdded(parent: View?, child: View?) {
-                    (child?.layoutParams as? LinearLayout.LayoutParams)?.let {
-                        val p = parent as? ViewGroup
-                        if (p != null && child != null && p.indexOfChild(child) > 0) it.topMargin = s
-                    }
+                    val lp = child?.layoutParams as? LinearLayout.LayoutParams ?: return
+                    val p = parent as? ViewGroup ?: return
+                    if (p.indexOfChild(child) > 0) lp.topMargin = s
                 }
                 override fun onChildViewRemoved(parent: View?, child: View?) {}
             })
@@ -395,7 +405,7 @@ object Ui {
 
     class ActionButton(
         label: String, iconName: String?, style: String = "primary",
-        heightDp: Int = 40, onClick: (() -> Unit)? = null
+        heightDp: Int = 48, onClick: (() -> Unit)? = null
     ) : LinearLayout(appContext) {
         private val labelView: TextView
         private val iconView: TextView?
@@ -406,10 +416,12 @@ object Ui {
         init {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER
-            setPadding(dp(12), 0, dp(12), 0)
-            minimumHeight = dp(heightDp)
+            setPadding(dp(12), dp(4), dp(12), dp(4))
+            // Interactive controls keep a >=48dp touch target and can still grow
+            // vertically when the user increases the system font scale.
+            minimumHeight = dp(maxOf(heightDp, 48))
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(heightDp)
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
             )
             iconView = if (iconName != null) {
                 icon(iconName, 16f, c("on_primary")).also {
@@ -420,7 +432,6 @@ object Ui {
                 }
             } else null
             labelView = text(label, 12.5f, "bold", c("on_primary"), Gravity.CENTER)
-            labelView.isSingleLine = true
             addView(labelView)
             isClickable = true
             isFocusable = true
@@ -463,16 +474,19 @@ object Ui {
 
     fun softButton(
         label: String, iconName: String? = null, style: String = "primary",
-        heightDp: Int = 40, onClick: () -> Unit
+        heightDp: Int = 48, onClick: () -> Unit
     ): ActionButton = ActionButton(label, iconName, style, heightDp, onClick)
 
     fun iconButton(
-        iconName: String, card: Boolean = true, sizeDp: Int = 40,
+        iconName: String, card: Boolean = true, sizeDp: Int = 48,
         contentDesc: String? = null, onClick: () -> Unit
     ): FrameLayout {
+        val safeSize = maxOf(sizeDp, 48)
         val frame = FrameLayout(appContext)
         frame.contentDescription = contentDesc ?: tr(iconName.replace('_', ' '))
-        frame.layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
+        frame.layoutParams = LinearLayout.LayoutParams(dp(safeSize), dp(safeSize))
+        frame.minimumWidth = dp(48)
+        frame.minimumHeight = dp(48)
         frame.background = roundedBg(if (card) c("surface") else Color.TRANSPARENT, 12f, if (card) c("border") else null)
         val ic = icon(iconName, 20f, c("text"))
         val flp = FrameLayout.LayoutParams(dp(20), dp(20))
@@ -569,7 +583,7 @@ object Ui {
         col.addView(bodyTv)
         row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         if (actionText != null && onAction != null) {
-            val btn = softButton(actionText, style = "outline", heightDp = 34, onClick = onAction)
+            val btn = softButton(actionText, style = "outline", heightDp = 48, onClick = onAction)
             row.addView(btn)
         }
         if (onClick != null) {
@@ -601,7 +615,7 @@ object Ui {
         bodyTv.setLineSpacing(dp(2f), 1.2f)
         bodyTv.setPadding(dp(4), dp(8), dp(4), dp(16))
         col.addView(bodyTv)
-        col.addView(softButton(buttonText, iconName = iconName, style = "primary", heightDp = 42, onClick = onButton))
+        col.addView(softButton(buttonText, iconName = iconName, style = "primary", heightDp = 48, onClick = onButton))
         return col
     }
 
@@ -656,7 +670,10 @@ object Ui {
         init {
             isClickable = true
             isFocusable = true
-            layoutParams = LinearLayout.LayoutParams(dp(42), dp(24))
+            setPadding(0, 0, 0, 0)
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+            minimumWidth = dp(48)
+            minimumHeight = dp(48)
             setOnClickListener {
                 if (disabled) return@setOnClickListener
                 setChecked(!checked, notify = true)
@@ -677,19 +694,24 @@ object Ui {
         }
 
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-            setMeasuredDimension(dp(42).toInt(), dp(24).toInt())
+            setMeasuredDimension(dp(48).toInt(), dp(48).toInt())
         }
 
         override fun onDraw(canvas: Canvas) {
             val w = width.toFloat()
             val h = height.toFloat()
+            val trackW = dp(42f)
+            val trackH = dp(24f)
+            val left = (w - trackW) / 2f
+            val top = (h - trackH) / 2f
             trackPaint.style = Paint.Style.FILL
             trackPaint.color = if (checked) c("primary") else c("border_strong")
-            trackRect.set(0f, 0f, w, h)
-            canvas.drawRoundRect(trackRect, h / 2f, h / 2f, trackPaint)
+            trackRect.set(left, top, left + trackW, top + trackH)
+            canvas.drawRoundRect(trackRect, trackH / 2f, trackH / 2f, trackPaint)
             val pad = dp(3f)
-            val radius = (h - pad * 2) / 2f
-            val cx = if (checked) w - pad - radius else pad + radius
+            val radius = (trackH - pad * 2) / 2f
+            val rtl = layoutDirection == View.LAYOUT_DIRECTION_RTL
+            val cx = if (checked != rtl) left + trackW - pad - radius else left + pad + radius
             thumbPaint.style = Paint.Style.FILL
             thumbPaint.strokeWidth = 0f
             thumbPaint.color = if (checked) c("on_primary") else c("surface")
@@ -707,7 +729,7 @@ object Ui {
     class SegmentedControl(
         private val options: List<SegOption>,
         selectedKey: String,
-        heightDp: Int = 38,
+        heightDp: Int = 48,
         private val onSelect: ((String) -> Unit)? = null
     ) : LinearLayout(appContext) {
         var selected: String = selectedKey
@@ -720,15 +742,18 @@ object Ui {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(3), dp(3), dp(3), dp(3))
+            minimumHeight = dp(maxOf(heightDp, 48))
             background = roundedBg(c("sunken"), 12f, c("border"))
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(heightDp)
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             )
             for (opt in options) {
                 val cell = LinearLayout(appContext)
                 cell.orientation = HORIZONTAL
                 cell.gravity = Gravity.CENTER
-                cell.setPadding(dp(4), 0, dp(4), 0)
+                cell.setPadding(dp(4), dp(4), dp(4), dp(4))
+                cell.minimumHeight = dp(42)
+                cell.contentDescription = tr(opt.label)
                 if (opt.iconName != null) {
                     val ic = icon(opt.iconName, 14f, c("text2"))
                     ic.layoutParams = LinearLayout.LayoutParams(dp(14), dp(14)).apply { marginEnd = dp(4) }
@@ -736,12 +761,12 @@ object Ui {
                     icons[opt.key] = ic
                 }
                 val tv = text(opt.label, 11.5f, "semibold", c("text2"), Gravity.CENTER)
-                tv.isSingleLine = true
                 cell.addView(tv)
                 labels[opt.key] = tv
                 cells[opt.key] = cell
-                addView(cell, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+                addView(cell, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 cell.isClickable = true
+                cell.isFocusable = true
                 cell.setOnClickListener {
                     select(opt.key, notify = true)
                     haptic(it, "tap")
@@ -831,7 +856,11 @@ object PresenterCompat {
     fun fmtG(v: Any?): String = org.dzrate.app.core.Presenter.fmtG(v)
 }
 
-/** Lightweight wrapping chip row: shows every asset without hidden horizontal scrolling. */
+/**
+ * Lightweight wrapping chip row: shows every asset without hidden horizontal
+ * scrolling. Wrap measurement is direction-neutral; layout mirrors child order
+ * and x positions in RTL locales.
+ */
 class FlowLayout(context: Context, spacingDp: Float = 6f) : ViewGroup(context) {
     private val spacing = Ui.dp(spacingDp).toInt().coerceAtLeast(0)
 
@@ -876,7 +905,9 @@ class FlowLayout(context: Context, spacingDp: Float = 6f) : ViewGroup(context) {
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         val avail = (r - l - paddingLeft - paddingRight).coerceAtLeast(0)
-        var x = paddingLeft
+        val rtl = layoutDirection == LAYOUT_DIRECTION_RTL
+        val start = if (rtl) r - paddingRight else l + paddingLeft
+        var x = 0
         var y = paddingTop
         var rowH = 0
         for (i in 0 until childCount) {
@@ -884,12 +915,16 @@ class FlowLayout(context: Context, spacingDp: Float = 6f) : ViewGroup(context) {
             if (child.visibility == GONE) continue
             val cw = child.measuredWidth
             val ch = child.measuredHeight
-            if (x > paddingLeft && x + cw > paddingLeft + avail) {
-                x = paddingLeft
+            if (x > 0 && x + cw > avail) {
+                x = 0
                 y += rowH + spacing
                 rowH = 0
             }
-            child.layout(x, y, x + cw, y + ch)
+            if (rtl) {
+                child.layout(start - x - cw, y, start - x, y + ch)
+            } else {
+                child.layout(start + x, y, start + x + cw, y + ch)
+            }
             x += cw + spacing
             if (ch > rowH) rowH = ch
         }

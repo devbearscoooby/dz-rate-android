@@ -106,20 +106,21 @@ class HistoryScreen(private val app: MainActivity) {
         controls.setPadding(Ui.dp(16), Ui.dp(6), Ui.dp(16), Ui.dp(8))
         val currentShort = ranges.first { it.name == rangeLabel }.short
         val seg = Ui.SegmentedControl(
-            ranges.map { SegOption(it.short, it.short) }, currentShort, 36
+            ranges.map { SegOption(it.short, it.short) }, currentShort, 48
         ) { short -> selectRange(short) }
-        controls.addView(seg, LinearLayout.LayoutParams(0, Ui.dp(36), 1f))
+        controls.addView(seg, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
         officialBox = LinearLayout(app)
         officialBox.orientation = LinearLayout.HORIZONTAL
         officialBox.gravity = Gravity.CENTER_VERTICAL
-        officialBox.setPadding(Ui.dp(10), 0, 0, 0)
+        officialBox.minimumHeight = Ui.dp(48)
+        officialBox.setPadding(Ui.dp(8), 0, Ui.dp(4), 0)
         val offLabel = Ui.text("Official", 11f, "semibold", Ui.c("text2"))
         offLabel.setPadding(Ui.dp(4), Ui.dp(6), Ui.dp(2), Ui.dp(6))
         officialBox.addView(offLabel)
         officialSwitch = Ui.ToggleSwitch(app, showOfficial)
-        officialSwitch.layoutParams = LinearLayout.LayoutParams(Ui.dp(42), Ui.dp(24)).apply {
-            marginStart = Ui.dp(6)
+        (officialSwitch.layoutParams as LinearLayout.LayoutParams).apply {
+            marginStart = Ui.dp(2)
         }
         officialSwitch.onChanged = { checked -> applyOfficialToggle(checked) }
         officialSwitch.contentDescription = tr("Official")
@@ -127,7 +128,6 @@ class HistoryScreen(private val app: MainActivity) {
         officialBox.contentDescription = tr("Official")
         officialBox.isClickable = true
         officialBox.isFocusable = true
-        officialBox.setPadding(Ui.dp(4), 0, Ui.dp(4), 0)
         Ui.applyRipple(officialBox)
         officialBox.setOnClickListener {
             if (isGold || officialOnly) return@setOnClickListener
@@ -164,7 +164,9 @@ class HistoryScreen(private val app: MainActivity) {
         right.addView(changeHolder)
         val rangeCap = Ui.text("range change", 9f, "medium", Ui.c("text3"), Gravity.END)
         right.addView(rangeCap, Ui.lpMatchWrap(top = 2))
-        head.addView(right, LinearLayout.LayoutParams(Ui.dp(94), ViewGroup.LayoutParams.WRAP_CONTENT))
+        head.addView(right, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { marginStart = Ui.dp(8) })
         card.addView(head, Ui.lpMatchWrap())
 
         val stats = LinearLayout(app)
@@ -192,9 +194,9 @@ class HistoryScreen(private val app: MainActivity) {
 
         chart = ChartView(app)
         chart.onPick = { item -> readoutLab.text = readoutText(item) }
-        card.addView(chart, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(120)).apply {
-            topMargin = Ui.dp(6)
-        })
+        card.addView(chart, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = Ui.dp(6) })
 
         val readoutBox = LinearLayout(app)
         readoutBox.orientation = LinearLayout.HORIZONTAL
@@ -205,8 +207,11 @@ class HistoryScreen(private val app: MainActivity) {
         readoutLab.isSingleLine = true
         readoutLab.ellipsize = TextUtils.TruncateAt.END
         readoutBox.addView(readoutLab, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        card.addView(readoutBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(28)).apply {
+        card.addView(readoutBox, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply {
             topMargin = Ui.dp(6)
+            readoutBox.minimumHeight = Ui.dp(28)
         })
         gapLab = Ui.text("", 9.5f, "semibold", Ui.c("gold_text"))
         gapLab.setPadding(Ui.dp(2), Ui.dp(6), Ui.dp(2), 0)
@@ -284,8 +289,10 @@ class HistoryScreen(private val app: MainActivity) {
             val label = Ui.text(name, 11f, "semibold", Ui.c("text2"))
             label.isSingleLine = true
             chip.addView(label)
-            chip.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(30))
+            chip.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(48))
+            chip.minimumHeight = Ui.dp(48)
             chip.isClickable = true
+            chip.isFocusable = true
             Ui.applyRipple(chip)
             chip.setOnClickListener {
                 Ui.haptic(it, "tap")
@@ -305,7 +312,8 @@ class HistoryScreen(private val app: MainActivity) {
         )
         moreLabel.isSingleLine = true
         more.addView(moreLabel)
-        more.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(30))
+        more.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(48))
+        more.minimumHeight = Ui.dp(48)
         more.background = Ui.roundedBg(Ui.c("surface"), 15f, Ui.c("border"))
         more.isClickable = true
         more.isFocusable = true
@@ -335,7 +343,7 @@ class HistoryScreen(private val app: MainActivity) {
             val selected = name == asset
             val (chip, label) = pair
             chip.background = Ui.roundedBg(
-                if (selected) Ui.c("primary") else Ui.c("surface"), 15f,
+                if (selected) Ui.c("primary") else Ui.c("surface"), 24f,
                 if (selected) Ui.c("primary") else Ui.c("border")
             )
             label.setTextColor(if (selected) Ui.c("on_primary") else Ui.c("text2"))

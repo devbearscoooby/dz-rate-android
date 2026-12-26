@@ -26,31 +26,55 @@ class RateWidgetProvider : AppWidgetProvider() {
         val pending = goAsync()
         val appContext = context.applicationContext
         val ids = appWidgetIds.copyOf()
-        Thread {
-            val dash = try {
-                val dir = appContext.filesDir.absolutePath
-                val settings = Theme.loadSettings("$dir/settings.json")
-                Strings.setLanguage(settings["language"] as? String)
-                Logic.loadDashboard("$dir/rates.db")
+        val finish = {
+            try {
+                pending.finish()
             } catch (_: Exception) {
-                null
             }
-            Handler(Looper.getMainLooper()).post {
-                try {
-                    if (dash != null) updateAll(appContext, dash, ids)
-                } finally {
-                    pending.finish()
+        }
+        try {
+            Thread {
+                val dash = try {
+                    val dir = appContext.filesDir.absolutePath
+                    val settings = Theme.loadSettings("$dir/settings.json")
+                    Strings.setLanguage(settings["language"] as? String)
+                    Logic.loadDashboard("$dir/rates.db")
+                } catch (_: Throwable) {
+                    null
                 }
+                try {
+                    Handler(Looper.getMainLooper()).post {
+                        try {
+                            if (dash != null) updateAll(appContext, dash, ids)
+                        } catch (_: Throwable) {
+                        } finally {
+                            finish()
+                        }
+                    }
+                } catch (_: Throwable) {
+                    finish()
+                }
+            }.apply {
+                isDaemon = true
+                name = "dzrate-widget-load"
+                start()
             }
-        }.apply {
-            isDaemon = true
-            name = "dzrate-widget-load"
-            start()
+        } catch (_: Throwable) {
+            finish()
         }
     }
 
     companion object {
         fun updateAll(context: Context, dashboard: Dashboard, ids: IntArray? = null) {
+            if (Looper.myLooper() != Looper.getMainLooper()) {
+                Handler(Looper.getMainLooper()).post {
+                    try {
+                        updateAll(context, dashboard, ids)
+                    } catch (_: Exception) {
+                    }
+                }
+                return
+            }
             val manager = AppWidgetManager.getInstance(context)
             val target = ids ?: try {
                 manager.getAppWidgetIds(ComponentName(context, RateWidgetProvider::class.java))

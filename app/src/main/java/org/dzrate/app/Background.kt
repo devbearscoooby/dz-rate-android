@@ -153,7 +153,8 @@ class BackgroundJobService : JobService() {
                 val alerts = Logic.loadAlerts(alertsPath)
                 val dash = Logic.loadDashboard(dbPath, alertsCfg = alerts)
                 RateWidgetProvider.updateAll(context, dash)
-                if (settings["notify"] as? Boolean ?: false) {
+                // Never notify from a failed/degraded sync run; keep saved data untouched.
+                if (summary.ok && (settings["notify"] as? Boolean ?: false)) {
                     val list = dash.alerts
                     if (list.isNotEmpty()) {
                         val sig = list.joinToString("|")

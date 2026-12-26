@@ -19,7 +19,26 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
-/** Canvas-drawn line chart with parallel vs official lines, touch crosshair. */
+/**
+ * Canvas-drawn line chart with parallel vs official lines and a touch crosshair.
+ *
+ * Localization / RTL: the time axis intentionally stays left-to-right in every
+ * locale (standard for financial time series); localized month names come from
+ * [org.dzrate.app.core.Strings], and the tooltip flips to the left of the
+ * crosshair whenever it would overflow the right edge. Text sizes use sp and
+ * the view height grows with the system font scale; the left gutter is sized
+ * from the measured Y-axis labels so large font scales never clip numbers.
+ *
+ * Accessibility: the view is exposed as a single focusable chart whose
+ * contentDescription summarises the point count; precise values are also
+ * available in the readout row above the chart and in the history table.
+ *
+ * Touch/gesture yielding: ACTION_DOWN never claims the gesture from an
+ * ancestor. If the initial movement is predominantly vertical beyond touch
+ * slop the view yields to the enclosing ListView for smooth scrolling; once
+ * horizontal movement wins it requests disallow-intercept and drags the
+ * crosshair. Taps and horizontal drags trigger haptic feedback.
+ */
 class ChartView(context: Context) : View(context) {
     private var series: List<SeriesPoint> = emptyList()
     private var ords: LongArray = LongArray(0)
@@ -115,9 +134,18 @@ class ChartView(context: Context) : View(context) {
         this.officialOnly = officialOnly
         selectedIndex = null
         ords = LongArray(points.size) { dayOrdinal(points[it].day) ?: Long.MIN_VALUE }
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+        contentDescription = tr("Price chart · %d points", points.size)
         geometryDirty = true
         geomValid = false
         invalidate()
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val w = resolveSize(suggestedMinimumWidth, widthMeasureSpec)
+        val fontScale = resources.configuration.fontScale.coerceIn(1f, 1.6f)
+        val desiredH = Ui.dp(128f * fontScale).toInt().coerceAtLeast(Ui.dp(116f).toInt())
+        setMeasuredDimension(w, resolveSize(desiredH, heightMeasureSpec))
     }
 
     override fun onDetachedFromWindow() {
@@ -190,14 +218,6 @@ class ChartView(context: Context) : View(context) {
             return
         }
 
-        x0 = Ui.dp(46f)
-        x1 = w - Ui.dp(10f)
-        y0 = Ui.dp(24f)
-        y1 = h - Ui.dp(22f)
-        if (x1 <= x0 || y1 <= y0) {
-            geomValid = false
-            return
-        }
         minOrd = loOrd
         maxOrd = hiOrd
         if (minOrd == maxOrd) {
@@ -214,6 +234,22 @@ class ChartView(context: Context) : View(context) {
             maxV = hiV + pad
         }
 
+        val vspan = maxV - minV
+        for (i in 0..3) {
+            val frac = i / 3f
+            // Top grid line is the highest value, bottom line the lowest.
+            gridText[i] = Presenter.fmtAxis(maxV - frac * vspan, vspan)
+        }
+        val widestY = (0..3).maxOf { axisPaint.measureText(gridText[it]) }
+        x0 = max(Ui.dp(46f), widestY + Ui.dp(12f))
+        x1 = w - Ui.dp(12f)
+        y0 = Ui.dp(24f) * resources.configuration.fontScale.coerceIn(1f, 1.4f)
+        y1 = h - Ui.dp(24f) * resources.configuration.fontScale.coerceIn(1f, 1.4f)
+        if (x1 <= x0 || y1 <= y0) {
+            geomValid = false
+            return
+        }
+
         lineColor = Ui.c(if (isGold) "chart_gold" else "chart_primary")
         officialColor = Ui.c("chart_official")
         gridColor = Ui.c("chart_grid")
@@ -226,13 +262,8 @@ class ChartView(context: Context) : View(context) {
             Shader.TileMode.CLAMP
         )
 
-        val vspan = maxV - minV
         for (i in 0..3) {
-            val frac = i / 3f
-            val gy = y0 + frac * (y1 - y0)
-            gridY[i] = gy
-            // Top grid line is the highest value, bottom line the lowest.
-            gridText[i] = Presenter.fmtAxis(maxV - frac * vspan, vspan)
+            gridY[i] = y0 + (i / 3f) * (y1 - y0)
         }
         val ordSpan = maxOrd - minOrd
         val monthYear = ordSpan > 200
@@ -529,9 +560,8 @@ class ChartView(context: Context) : View(context) {
 
     private fun pickAt(x: Float) {
         if (!geomValid || series.isEmpty()) return
-        val w = width.toFloat()
-        val left = Ui.dp(46f)
-        val right = w - Ui.dp(10f)
+        val left = x0
+        val right = x1
         if (right <= left) return
         val t = ((x - left) / (right - left)).coerceIn(0f, 1f)
         val target = minOrd + (t * (maxOrd - minOrd)).toLong()

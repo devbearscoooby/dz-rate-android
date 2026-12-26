@@ -230,6 +230,7 @@ object Json {
     }
 }
 
+@Suppress("UNCHECKED_CAST")
 fun Any?.asStringMap(): Map<String, Any?>? = this as? Map<String, Any?>
 fun Any?.asListValue(): List<Any?>? = this as? List<Any?>
 fun Any?.asNumber(): Double? = when (this) {

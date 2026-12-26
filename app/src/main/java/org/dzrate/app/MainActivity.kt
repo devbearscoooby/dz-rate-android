@@ -12,13 +12,19 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.StrictMode
+import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import org.dzrate.app.core.Const
@@ -75,6 +81,17 @@ class MainActivity : Activity() {
 
     private val dbGate = Any()
     private val dataLoadSeq = java.util.concurrent.atomic.AtomicInteger(0)
+    private val syncSeq = java.util.concurrent.atomic.AtomicInteger(0)
+    private val exportSeq = java.util.concurrent.atomic.AtomicInteger(0)
+    @Volatile
+    private var destroyed = false
+    private var backCallbackRegistered = false
+    private var backCallback: Any? = null
+    private var insetLeft = 0
+    private var insetTop = 0
+    private var insetRight = 0
+    private var insetBottom = 0
+    private var barsDark = false
     private data class InitialLoad(
         val alerts: Map<String, Any?>,
         val dashboard: Dashboard,
@@ -126,7 +143,9 @@ class MainActivity : Activity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        if (BuildConfig.DEBUG) enableStrictMode()
         super.onCreate(savedInstanceState)
+        configureEdgeToEdge()
 
         val dir = filesDir.absolutePath
         dbPath = "$dir/rates.db"
@@ -157,8 +176,29 @@ class MainActivity : Activity() {
         startInitialLoad()
     }
 
+    /** StrictMode leak/disk/network checks are enabled in debug builds only. */
+    private fun enableStrictMode() {
+        StrictMode.setThreadPolicy(
+            StrictMode.ThreadPolicy.Builder()
+                .detectDiskReads()
+                .detectDiskWrites()
+                .detectNetwork()
+                .penaltyLog()
+                .build()
+        )
+        StrictMode.setVmPolicy(
+            StrictMode.VmPolicy.Builder()
+                .detectLeakedClosableObjects()
+                .detectLeakedSqlLiteObjects()
+                .detectLeakedRegistrationObjects()
+                .penaltyLog()
+                .build()
+        )
+    }
+
     // ------------------------------------------------------------- paths/state
     private fun startInitialLoad() {
+        val seq = dataLoadSeq.incrementAndGet()
         Thread {
             val result = try {
                 synchronized(dbGate) {
@@ -183,7 +223,7 @@ class MainActivity : Activity() {
                 InitialLoad(emptyMap(), data, false, false)
             }
             runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (isFinishing || isDestroyed || seq != dataLoadSeq.get()) return@runOnUiThread
                 alertsCfg = result.alerts
                 data = result.dashboard
                 dataReady = true
@@ -198,6 +238,7 @@ class MainActivity : Activity() {
                     autoSyncRunnable = task
                     handler.postDelayed(task, 450)
                 }
+                updateBackCallback()
             }
         }.apply {
             isDaemon = true
@@ -225,6 +266,11 @@ class MainActivity : Activity() {
     // --------------------------------------------------------------- lifecycle
     private var resumedOnce = false
 
+    override fun onStart() {
+        super.onStart()
+        updateBackCallback()
+    }
+
     override fun onResume() {
         super.onResume()
         // Pick up changes written by background sync while the app was paused.
@@ -240,6 +286,9 @@ class MainActivity : Activity() {
                 rebuildUi(settingsScreen != null)
             }
         }
+        // Re-apply bar appearance once the decor is attached (controller can be
+        // null during the early onCreate call).
+        if (Build.VERSION.SDK_INT >= 30) applyModernBars(barsDark)
     }
 
     override fun onPause() {
@@ -253,11 +302,125 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        destroyed = true
         cancelToast()
-        handler.removeCallbacks(saveRunnable)
-        autoSyncRunnable?.let { handler.removeCallbacks(it) }
+        handler.removeCallbacksAndMessages(null)
         autoSyncRunnable = null
+        unregisterBackCallback()
+        try {
+            for (i in 0 until overlay.childCount) overlay.getChildAt(i).animate().cancel()
+        } catch (_: Exception) {
+        }
+        try {
+            rootHolder.animate().cancel()
+        } catch (_: Exception) {
+        }
+        try {
+            saveExecutor.shutdown()
+        } catch (_: Exception) {
+        }
         super.onDestroy()
+    }
+
+    /** Edge-to-edge on API 24-35+: draw behind system bars and pad the content root. */
+    @Suppress("DEPRECATION")
+    private fun configureEdgeToEdge() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(false)
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = window.decorView.systemUiVisibility or
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+        }
+        if (Build.VERSION.SDK_INT >= 29) {
+            window.isNavigationBarContrastEnforced = false
+        }
+    }
+
+    private fun attachInsets(root: FrameLayout) {
+        root.setOnApplyWindowInsetsListener { _, insets ->
+            if (Build.VERSION.SDK_INT >= 30) {
+                val bars = insets.getInsets(
+                    WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+                )
+                insetLeft = bars.left
+                insetTop = bars.top
+                insetRight = bars.right
+                insetBottom = bars.bottom
+            } else {
+                @Suppress("DEPRECATION")
+                insetLeft = insets.systemWindowInsetLeft
+                @Suppress("DEPRECATION")
+                insetTop = insets.systemWindowInsetTop
+                @Suppress("DEPRECATION")
+                insetRight = insets.systemWindowInsetRight
+                @Suppress("DEPRECATION")
+                insetBottom = insets.systemWindowInsetBottom
+            }
+            if (::base.isInitialized) {
+                base.setPadding(insetLeft, insetTop, insetRight, insetBottom)
+            }
+            insets
+        }
+        root.requestApplyInsets()
+    }
+
+    private fun hasInternalBack(): Boolean =
+        sheetView != null || settingsScreen != null || currentTab != "market"
+
+    private fun handleInternalBack(): Boolean {
+        if (sheetView != null) {
+            closeSheet()
+            return true
+        }
+        if (settingsScreen != null) {
+            closeSettings()
+            return true
+        }
+        if (currentTab != "market") {
+            go("market")
+            return true
+        }
+        return false
+    }
+
+    // Called only under SDK_INT >= 33 guards; zero-dependency build has no AndroidX @RequiresApi.
+    @android.annotation.SuppressLint("UseRequiresApi")
+    @android.annotation.TargetApi(33)
+    private fun registerBackCallback33() {
+        if (backCallbackRegistered) return
+        val cb = android.window.OnBackInvokedCallback {
+            if (!handleInternalBack() && !isFinishing && !isDestroyed) finish()
+        }
+        onBackInvokedDispatcher.registerOnBackInvokedCallback(
+            android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb
+        )
+        backCallback = cb
+        backCallbackRegistered = true
+    }
+
+    @android.annotation.SuppressLint("UseRequiresApi")
+    @android.annotation.TargetApi(33)
+    private fun unregisterBackCallback33() {
+        val cb = backCallback as? android.window.OnBackInvokedCallback ?: return
+        try {
+            onBackInvokedDispatcher.unregisterOnBackInvokedCallback(cb)
+        } catch (_: Exception) {
+        }
+        backCallback = null
+        backCallbackRegistered = false
+    }
+
+    /** Predictive-back registration only while a sheet/settings/other tab can be dismissed. */
+    private fun updateBackCallback() {
+        if (Build.VERSION.SDK_INT < 33) return
+        if (hasInternalBack()) registerBackCallback33() else unregisterBackCallback33()
+    }
+
+    private fun unregisterBackCallback() {
+        if (Build.VERSION.SDK_INT >= 33) unregisterBackCallback33()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -272,20 +435,17 @@ class MainActivity : Activity() {
         }
     }
 
+    // API 33+ uses the registered OnBackInvokedCallback; this is the legacy
+    // fallback path for API 24-32 (and a safety net on newer releases).
+    @android.annotation.SuppressLint("GestureBackNavigation")
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
     override fun onBackPressed() {
-        if (sheetView != null) {
-            closeSheet()
+        if (Build.VERSION.SDK_INT >= 33 && hasInternalBack()) {
+            // API 33+ uses OnBackInvokedCallback; keep this path as a safe fallback.
+            if (!handleInternalBack()) super.onBackPressed()
             return
         }
-        if (settingsScreen != null) {
-            closeSettings()
-            return
-        }
-        if (currentTab != "market") {
-            go("market")
-            return
-        }
-        @Suppress("DEPRECATION")
+        if (handleInternalBack()) return
         super.onBackPressed()
     }
 
@@ -300,13 +460,44 @@ class MainActivity : Activity() {
         val mode = Theme.normalizeMode(settings["theme"] as? String)
         val resolved = Theme.resolveTheme(mode, systemDark)
         val dark = resolved == "dark"
+        barsDark = dark
         Ui.tokens = Theme.tokens(dark)
         Ui.hapticsEnabled = hapticsEnabled
 
-        window.statusBarColor = Ui.c("status_bar")
-        window.navigationBarColor = Ui.c("nav_bar")
         window.setBackgroundDrawable(ColorDrawable(Ui.c("bg")))
-        var flags = window.decorView.systemUiVisibility
+        if (Build.VERSION.SDK_INT >= 30) {
+            applyModernBars(dark)
+        } else {
+            applyLegacyBars(dark)
+        }
+    }
+
+    // statusBarColor/navigationBarColor are no-ops on API 35 edge-to-edge but
+    // still provide transparent bars on 30-34 until system enforcement kicks in.
+    @Suppress("DEPRECATION")
+    @android.annotation.SuppressLint("UseRequiresApi")
+    @android.annotation.TargetApi(30)
+    private fun applyModernBars(dark: Boolean) {
+        // PhoneWindow.getInsetsController() dereferences mDecor, so make sure
+        // the decor view is installed before touching the controller. onCreate
+        // calls applyTheme() before setContentView(), hence the explicit access.
+        val decor = window.decorView
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.TRANSPARENT
+        val controller = window.insetsController ?: decor.windowInsetsController
+        val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+            WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        controller?.setSystemBarsAppearance(if (dark) 0 else mask, mask)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applyLegacyBars(dark: Boolean) {
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.TRANSPARENT
+        var flags = window.decorView.systemUiVisibility or
+            View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+            View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+            View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
         flags = if (!dark) {
             flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
         } else {
@@ -387,6 +578,7 @@ class MainActivity : Activity() {
         base = LinearLayout(this)
         base.orientation = LinearLayout.VERTICAL
         base.setBackgroundColor(Ui.c("bg"))
+        base.setPadding(insetLeft, insetTop, insetRight, insetBottom)
 
         contentContainer = FrameLayout(this)
         base.addView(contentContainer, LinearLayout.LayoutParams(
@@ -410,6 +602,8 @@ class MainActivity : Activity() {
         ensureScreen(currentTab)
         showVisible(currentTab)
         nav.setActive(currentTab, animate = false)
+        attachInsets(rootHolder)
+        updateBackCallback()
     }
 
     private fun ensureScreen(key: String): View {
@@ -442,6 +636,7 @@ class MainActivity : Activity() {
         currentTab = key
         settings["tab"] = key
         bottomNav?.setActive(key, animate = true)
+        updateBackCallback()
         if (dirtyScreens.remove(key)) refreshScreen(key)
         if (haptic) Ui.haptic(rootHolder, "tap")
     }
@@ -479,6 +674,7 @@ class MainActivity : Activity() {
         rootHolder.removeAllViews()
         buildChrome()
         if (reopenSettings) openSettings(animated = false)
+        updateBackCallback()
     }
 
     // -------------------------------------------------------------- settings UI
@@ -489,6 +685,7 @@ class MainActivity : Activity() {
         overlay.addView(screen.view, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
         ))
+        updateBackCallback()
         if (animated) {
             screen.view.translationX = Ui.dp(26).toFloat()
             screen.view.alpha = 0f
@@ -502,12 +699,15 @@ class MainActivity : Activity() {
     fun closeSettings(animated: Boolean = true) {
         val screen = settingsScreen ?: return
         settingsScreen = null
-        if (animated) {
+        updateBackCallback()
+        if (animated && !isFinishing && !isDestroyed) {
             screen.view.animate()
                 .translationX(Ui.dp(20).toFloat())
                 .alpha(0f)
                 .setDuration(120)
-                .withEndAction { overlay.removeView(screen.view) }
+                .withEndAction {
+                    if (!isFinishing && !isDestroyed) overlay.removeView(screen.view)
+                }
                 .start()
         } else {
             overlay.removeView(screen.view)
@@ -533,18 +733,21 @@ class MainActivity : Activity() {
                     overlay?.removeView(current)
                     sheetView = null
                 }
+                updateBackCallback()
             }
         )
         sheetView = sheet
         overlay.addView(sheet, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
         ))
+        updateBackCallback()
     }
 
     private fun closeSheetImmediate() {
         val sheet = sheetView ?: return
         sheetView = null
         overlay?.removeView(sheet)
+        updateBackCallback()
     }
 
     fun closeSheet() {
@@ -572,7 +775,7 @@ class MainActivity : Activity() {
         toastView = null
         toastRunnable = null
         toast.animate().alpha(0f).setDuration(220).withEndAction {
-            if (::overlay.isInitialized) overlay.removeView(toast)
+            if (!isFinishing && !isDestroyed && ::overlay.isInitialized) overlay.removeView(toast)
         }.start()
     }
 
@@ -581,8 +784,12 @@ class MainActivity : Activity() {
         toastRunnable = null
         val toast = toastView
         toastView = null
-        if (toast != null && ::overlay.isInitialized) {
-            overlay.removeView(toast)
+        if (toast != null) {
+            try {
+                toast.animate().cancel()
+            } catch (_: Exception) {
+            }
+            if (::overlay.isInitialized) overlay.removeView(toast)
         }
     }
 
@@ -617,6 +824,56 @@ class MainActivity : Activity() {
 
     private fun notificationsAllowed(): Boolean = RateNotifications.allowed(this)
 
+    /** True when API 33+ POST_NOTIFICATIONS has not been granted yet. */
+    fun notificationPermissionMissing(): Boolean =
+        Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+
+    /**
+     * True when the system will no longer show the runtime prompt: either the
+     * permission was denied twice / "don't ask again" (API 33+), or the app's
+     * notification channel/master switch was turned off in system settings.
+     */
+    fun notificationPermissionPermanentlyDenied(): Boolean {
+        if (notificationsAllowed()) return false
+        if (Build.VERSION.SDK_INT >= 33 && notificationPermissionMissing()) {
+            return settings["notify_perm_asked"] == true &&
+                !shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        // Permission is granted (or pre-33) but app notifications are blocked in system settings.
+        return true
+    }
+
+    /** Opens the per-app system notification settings so blocked users have a clear fallback. */
+    fun openNotificationSettings() {
+        try {
+            val intent = if (Build.VERSION.SDK_INT >= 26) {
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                }
+            } else {
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:$packageName")
+                )
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+            showToast(Strings.t("Notification permission denied"), "notifications_off")
+        }
+    }
+
+    private fun showBlockedNotificationsFallback() {
+        settings["notify"] = false
+        saveSettings()
+        settingsScreen?.setNotifySwitch(false)
+        showToast(
+            Strings.t("Notifications are blocked — enable them in system settings"),
+            "notifications_off"
+        )
+        openNotificationSettings()
+    }
+
     private fun enableAlertsSetting() {
         settings["notify"] = true
         settings["notify_sig"] = data.alerts.joinToString("|")
@@ -637,17 +894,18 @@ class MainActivity : Activity() {
             enableAlertsSetting()
             return
         }
-        if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
+        if (notificationPermissionMissing()) {
+            if (notificationPermissionPermanentlyDenied()) {
+                showBlockedNotificationsFallback()
+                return
+            }
             pendingPermissionAction = "enable"
+            settings["notify_perm_asked"] = true
+            saveSettings()
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFY)
             return
         }
-        settings["notify"] = false
-        saveSettings()
-        settingsScreen?.setNotifySwitch(false)
-        showToast(Strings.t("Notification permission denied"), "notifications_off")
+        showBlockedNotificationsFallback()
     }
 
     fun testNotification() {
@@ -655,14 +913,18 @@ class MainActivity : Activity() {
             performTestNotification()
             return
         }
-        if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
+        if (notificationPermissionMissing() && !notificationPermissionPermanentlyDenied()) {
             pendingPermissionAction = "test"
+            settings["notify_perm_asked"] = true
+            saveSettings()
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFY)
             return
         }
-        showToast(Strings.t("Notification permission denied"), "notifications_off")
+        showToast(
+            Strings.t("Notifications are blocked — enable them in system settings"),
+            "notifications_off"
+        )
+        openNotificationSettings()
     }
 
     private fun performTestNotification() {
@@ -696,15 +958,24 @@ class MainActivity : Activity() {
         val action = pendingPermissionAction
         pendingPermissionAction = null
         if (granted) {
+            RateNotifications.ensureChannel(this)
             when (action) {
                 "test" -> performTestNotification()
                 else -> enableAlertsSetting()
             }
         } else {
             settings["notify"] = false
+            settings["notify_perm_asked"] = true
             saveSettings()
             settingsScreen?.setNotifySwitch(false)
-            showToast(Strings.t("Notification permission denied"), "notifications_off")
+            val blocked = notificationPermissionPermanentlyDenied()
+            showToast(
+                Strings.t(
+                    if (blocked) "Notifications are blocked — enable them in system settings"
+                    else "Notification permission denied"
+                ),
+                "notifications_off"
+            )
         }
     }
 
@@ -723,13 +994,14 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------------------ sync
     fun syncNow(auto: Boolean = false) {
-        if (syncing) return
+        if (syncing || destroyed || isFinishing || isDestroyed) return
         if (!auto) {
             autoSyncRunnable?.let { handler.removeCallbacks(it) }
             autoSyncRunnable = null
         }
         syncing = true
         syncError = ""
+        val seq = syncSeq.incrementAndGet()
         statusText = Strings.t(if (auto) "Updating rates & history…" else "Syncing — fetching EXDZ + coursdevise…")
         marketScreen?.updateSyncing(true)
         Thread {
@@ -742,7 +1014,8 @@ class MainActivity : Activity() {
                 SyncSummary(error = "${e.javaClass.simpleName}: ${e.message}")
             }
             runOnUiThread {
-                if (!isFinishing && !isDestroyed) syncDone(summary)
+                if (isFinishing || isDestroyed || seq != syncSeq.get()) return@runOnUiThread
+                syncDone(summary)
             }
         }.apply {
             isDaemon = true
@@ -795,12 +1068,16 @@ class MainActivity : Activity() {
         Thread {
             val alerts: Map<String, Any?>
             val dash: Dashboard
-            synchronized(dbGate) {
-                alerts = Logic.loadAlerts(alertsPath)
-                dash = Logic.loadDashboard(dbPath, alertsCfg = alerts)
+            try {
+                synchronized(dbGate) {
+                    alerts = Logic.loadAlerts(alertsPath)
+                    dash = Logic.loadDashboard(dbPath, alertsCfg = alerts)
+                }
+            } catch (_: Exception) {
+                return@Thread
             }
             runOnUiThread {
-                if (isFinishing || isDestroyed || seq != dataLoadSeq.get()) return@runOnUiThread
+                if (isFinishing || isDestroyed || destroyed || seq != dataLoadSeq.get()) return@runOnUiThread
                 alertsCfg = alerts
                 data = dash
                 dataReady = true
@@ -843,6 +1120,8 @@ class MainActivity : Activity() {
 
     // -------------------------------------------------------------- CSV export
     fun exportCsv(copyPath: Boolean = false, share: Boolean = false) {
+        if (destroyed || isFinishing || isDestroyed) return
+        val seq = exportSeq.incrementAndGet()
         Thread {
             val file: File? = try {
                 val csv = Logic.buildCsv(dbPath)
@@ -859,7 +1138,7 @@ class MainActivity : Activity() {
                 null
             }
             runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (isFinishing || isDestroyed || destroyed || seq != exportSeq.get()) return@runOnUiThread
                 if (file == null) {
                     showToast(Strings.t("No data to export"), "error")
                     return@runOnUiThread
@@ -1002,9 +1281,24 @@ class MainActivity : Activity() {
 
     private fun saveSettingsNow() {
         if (!::settingsPath.isInitialized) return
+        if (destroyed) {
+            // Best-effort synchronous flush after teardown so queued settings are not lost.
+            try {
+                Theme.saveSettings(settingsPath, LinkedHashMap(settings))
+            } catch (_: Exception) {
+            }
+            return
+        }
         settings["tab"] = currentTab
         val snapshot = LinkedHashMap(settings)
         val path = settingsPath
-        saveExecutor.execute { Theme.saveSettings(path, snapshot) }
+        try {
+            saveExecutor.execute { Theme.saveSettings(path, snapshot) }
+        } catch (_: Exception) {
+            try {
+                Theme.saveSettings(path, snapshot)
+            } catch (_: Exception) {
+            }
+        }
     }
 }

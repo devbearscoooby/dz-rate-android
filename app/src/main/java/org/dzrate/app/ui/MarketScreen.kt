@@ -21,49 +21,6 @@ import org.dzrate.app.core.Strings
 import org.dzrate.app.core.daysBetween
 import org.dzrate.app.ui.Ui.dp
 
-const val METHOD_TEXT =
-    "Parallel rates are indicative Square Port-Saïd quotes from exchangedz.com " +
-        "(multi-source average), with eurodz.com history, plus coursdevise.com " +
-        "as fallback and cross-check. The offline seed includes the MIT-licensed " +
-        "EUR/DZD 2016–2026 open dataset by Kadouci Abdelhak (sourced from " +
-        "EuroDZD). Official rates are Bank of Algeria rates as republished by " +
-        "the sources, including AllRatesToday BDA history (CC BY-NC 4.0; " +
-        "non-commercial use, attribution). World currencies not published by the " +
-        "Bank of Algeria are derived official-equivalent cross-rates: Bank of " +
-        "Algeria official USD/DZD divided by the CC0 fawazahmed0 currency-api " +
-        "USD cross rate (runtime only). They are estimates, not BoA publications, " +
-        "and never overwrite direct official rates. USDT is the median Binance " +
-        "P2P USDT/DZD buy and sell advert price (public API, runtime only). " +
-        "RedotPay is an estimate: 1 USD ≈ 1 USDT, priced from the Binance P2P " +
-        "USDT buy price; RedotPay card fees are not included and the app is not " +
-        "affiliated with RedotPay. Gold is EXDZ per gram: 24K from " +
-        "COMEX USD/oz × parallel USD/DZD ÷ 31.1035 g; 21K and 18K are 21/24 and " +
-        "18/24 of 24K. The informal market is outside the legal exchange " +
-        "framework — verify with a changer. Informational only, not financial " +
-        "advice."
-
-const val PRIVACY_TEXT =
-    "No accounts, no ads, no analytics and no third-party SDKs. Your database, " +
-        "alerts and settings stay in app-private storage. Network access is used " +
-        "only when you sync, contacting exchangedz.com, coursdevise.com, " +
-        "eurodz.com, the CC0 fawazahmed0 currency-api CDN and Binance's public " +
-        "P2P API over HTTPS. RedotPay's app or site is not contacted."
-
-const val LICENSE_TEXT =
-    "Bundled history sources: EUR/DZD open dataset by Kadouci Abdelhak " +
-        "(MIT license, via Kaggle); Official central bank rates via " +
-        "AllRatesToday (https://allratestoday.com) / Banque d'Algérie " +
-        "(CC BY-NC 4.0, non-commercial with attribution). Runtime sources: " +
-        "exchangedz.com, eurodz.com, coursdevise.com, fawazahmed0 currency-api " +
-        "(CC0 1.0, world cross-rates), Binance P2P public API; " +
-        "optional local imports are user-supplied. World cross-rates are " +
-        "derived estimates, not Bank of Algeria publications. RedotPay is an " +
-        "unaffiliated derived estimate. See ATTRIBUTION.md and " +
-        "THIRD_PARTY_NOTICES.md for full terms. Open-source components: Plus " +
-        "Jakarta Sans (OFL 1.1), Material Symbols Rounded (Apache 2.0). " +
-        "The app is built natively on the Android SDK. Source " +
-        "data remains subject to each site's terms."
-
 class MarketScreen(private val app: MainActivity) {
     val view: View
     private val content: LinearLayout
@@ -78,7 +35,7 @@ class MarketScreen(private val app: MainActivity) {
         root.orientation = LinearLayout.VERTICAL
         root.setBackgroundColor(Ui.c("bg"))
 
-        syncButton = Ui.ActionButton("Sync", "sync", "tonal", 36) { app.syncNow() }
+        syncButton = Ui.ActionButton("Sync", "sync", "tonal", 48) { app.syncNow() }
         val settingsBtn = Ui.iconButton("settings") { app.openSettings() }
         root.addView(
             Ui.topBar(
@@ -168,6 +125,22 @@ class MarketScreen(private val app: MainActivity) {
                     "error", "Sync failed",
                     tr("Your saved data is untouched. %s", app.syncError!!.take(140)),
                     actionText = "Retry", onAction = { app.syncNow() }
+                ),
+                Ui.lpMatchWrap(bottom = 10)
+            )
+        }
+        val degraded = data.sourceHealth.values
+            .filter { it.degraded }
+            .sortedBy { it.source }
+        if (degraded.isNotEmpty()) {
+            val detail = degraded.joinToString(" · ") { health ->
+                val label = Const.SOURCE_LABELS[health.source] ?: health.source
+                "$label (${tr("%d failed", health.consecutiveFailures)})"
+            }
+            content.addView(
+                Ui.notice(
+                    "warning", tr("Some sources are degraded"), detail,
+                    iconName = "warning"
                 ),
                 Ui.lpMatchWrap(bottom = 10)
             )
@@ -282,9 +255,11 @@ class MarketScreen(private val app: MainActivity) {
 
     private fun favouriteToggle(item: FxItem, favourite: Boolean): android.widget.FrameLayout {
         val frame = android.widget.FrameLayout(app)
-        frame.layoutParams = LinearLayout.LayoutParams(dp(30), dp(30)).apply {
-            marginEnd = dp(6)
+        frame.layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply {
+            marginEnd = dp(2)
         }
+        frame.minimumWidth = dp(48)
+        frame.minimumHeight = dp(48)
         val ic = Ui.icon(if (favourite) "star" else "star_border", 18f, Ui.c(if (favourite) "gold" else "text3"))
         val flp = android.widget.FrameLayout.LayoutParams(dp(18), dp(18))
         flp.gravity = Gravity.CENTER
@@ -368,7 +343,7 @@ class MarketScreen(private val app: MainActivity) {
             row.orientation = LinearLayout.HORIZONTAL
             row.gravity = Gravity.CENTER_VERTICAL
             row.setPadding(dp(6), 0, dp(6), 0)
-            row.minimumHeight = dp(40)
+            row.minimumHeight = dp(48)
             row.addView(
                 Ui.pill(
                     item.code, "primary_soft", "on_primary_soft",
@@ -398,7 +373,7 @@ class MarketScreen(private val app: MainActivity) {
                 app.openConverterFor(item.code)
             }
             card.addView(row, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(40)
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(48)
             ))
         }
         if (items.size > 8) {
@@ -406,7 +381,7 @@ class MarketScreen(private val app: MainActivity) {
             val toggle = Ui.softButton(
                 if (worldExpanded) tr("Show fewer") else tr("Show all %d", items.size),
                 if (worldExpanded) "expand_less" else "expand_more",
-                "ghost", 34
+                "ghost", 48
             ) {
                 worldExpanded = !worldExpanded
                 refresh()
@@ -470,36 +445,46 @@ class MarketScreen(private val app: MainActivity) {
     private fun sourceCard(data: Dashboard): LinearLayout {
         val card = Ui.card("surface", "border", 18f, 14, 10)
         val freshness = data.freshness
-        if (freshness.isEmpty()) {
+        val health = data.sourceHealth
+        val sources = (freshness.keys + health.keys).toSortedSet()
+        if (sources.isEmpty()) {
             card.addView(Ui.text("No sources synced yet", 11.5f, "regular", Ui.c("text3")))
             return card
         }
         val display = Const.SOURCE_LABELS
-        freshness.entries.sortedBy { it.key }.forEachIndexed { index, (src, info) ->
+        sources.forEachIndexed { index, src ->
             if (index > 0) card.addView(Ui.separator(), Ui.lpMatchWrap(top = 6, bottom = 6))
-            val last = (info.lastDay ?: "").take(10)
-            val stale = if (src == "coursdevise") {
-                val age = daysBetween(last, data.today)
-                age != null && age > 3
-            } else false
+            val info = freshness[src]
+            val srcHealth = health[src]
+            val last = (info?.lastDay ?: "").take(10)
+            val age = if (last.isNotEmpty()) daysBetween(last, data.today) else null
+            val stale = (src == "coursdevise" && age != null && age > 3) ||
+                (age != null && age > 7)
+            val degraded = srcHealth != null && srcHealth.degraded
+            val warn = degraded || stale
             val row = LinearLayout(app)
             row.orientation = LinearLayout.HORIZONTAL
             row.gravity = Gravity.CENTER_VERTICAL
+            row.minimumHeight = dp(48)
             row.addView(
                 Ui.circleIcon(
                     if (src == "exchangedz") "verified" else "public",
-                    36, if (stale) "warning_soft" else "surface_alt",
-                    if (stale) "warning_text" else "primary", 11f, 18f
+                    36, if (warn) "warning_soft" else "surface_alt",
+                    if (warn) "warning_text" else "primary", 11f, 18f
                 )
             )
             val col = LinearLayout(app)
             col.orientation = LinearLayout.VERTICAL
             col.setPadding(dp(10), 0, dp(6), 0)
             col.addView(Ui.text(display[src] ?: src, 13f, "semibold", Ui.c("text")))
-            var sub = tr("Last data %s", PresenterCompat.friendlyDay(last))
-            if (stale) {
-                val age = daysBetween(last, data.today)
-                sub += " · " + tr("stale %dd", age ?: 0)
+            var sub = if (last.isNotEmpty()) {
+                tr("Last data %s", PresenterCompat.friendlyDay(last))
+            } else {
+                tr("No data yet")
+            }
+            if (stale) sub += " · " + tr("stale %dd", age ?: 0)
+            if (srcHealth != null && srcHealth.degraded) {
+                sub += " · " + tr("degraded · %d failed", srcHealth.consecutiveFailures)
             }
             val subTv = Ui.text(sub, 10.5f, "regular", Ui.c("text3"))
             subTv.isSingleLine = true
@@ -508,10 +493,25 @@ class MarketScreen(private val app: MainActivity) {
             row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             val right = LinearLayout(app)
             right.orientation = LinearLayout.VERTICAL
-            val fetched = PresenterCompat.relativeTime(info.lastFetch).ifEmpty { "—" }
+            val fetched = PresenterCompat.relativeTime(info?.lastFetch).ifEmpty { "—" }
             right.addView(Ui.text(fetched, 10f, "medium", Ui.c("text3"), Gravity.END))
-            right.addView(Ui.text(PresenterCompat.shortDay(last), 9.5f, "regular", Ui.c("text3"), Gravity.END), Ui.lpMatchWrap(top = 2))
-            row.addView(right, LinearLayout.LayoutParams(dp(92), ViewGroup.LayoutParams.WRAP_CONTENT))
+            val status = if (degraded) {
+                val lastOk = srcHealth?.lastSuccess
+                if (!lastOk.isNullOrBlank()) {
+                    tr("Last success %s", PresenterCompat.relativeTime(lastOk).ifEmpty { "—" })
+                } else {
+                    tr("No recent success")
+                }
+            } else {
+                PresenterCompat.shortDay(last)
+            }
+            right.addView(
+                Ui.text(status, 9.5f, "regular", Ui.c(if (warn) "warning_text" else "text3"), Gravity.END),
+                Ui.lpMatchWrap(top = 2)
+            )
+            row.addView(right, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ))
             card.addView(row, Ui.lpMatchWrap())
         }
         return card

@@ -101,11 +101,9 @@ class ConverterScreen(private val app: MainActivity) {
                 SegOption("fx", "Currency", "payments"),
                 SegOption("gold", "Gold", "diamond")
             ),
-            mode, 42
+            mode, 48
         ) { key -> setMode(key) }
-        content.addView(seg, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(42)
-        ).apply { bottomMargin = Ui.dp(12) })
+        content.addView(seg, Ui.lpMatchWrap(bottom = 12))
 
         // ------------------------------------------------------- FX input
         fxInputCard = Ui.card("surface", "border", 18f, 14, 12).apply {
@@ -140,18 +138,20 @@ class ConverterScreen(private val app: MainActivity) {
             marginStart = Ui.dp(4)
         }
         codePill.addView(expand)
+        codePill.minimumHeight = Ui.dp(48)
         codePill.isClickable = true
         codePill.isFocusable = true
+        codePill.contentDescription = tr("Currency")
         Ui.applyRipple(codePill)
         codePill.setOnClickListener {
             Ui.haptic(it, "tap")
             openCodeSheet()
         }
         fxField.addView(codePill, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(36)
+            ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(48)
         ))
         fxInputCard.addView(fxField, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(54)
+            ViewGroup.LayoutParams.MATCH_PARENT, Ui.scaledDp(54)
         ))
         fxRateCap = Ui.text("", 10.5f, "medium", Ui.c("text3"))
         fxRateCap.isSingleLine = true
@@ -180,30 +180,32 @@ class ConverterScreen(private val app: MainActivity) {
         val gramUnit = Ui.text("g", 15f, "bold", Ui.c("text3"), Gravity.CENTER)
         goldField.addView(gramUnit, LinearLayout.LayoutParams(Ui.dp(24), ViewGroup.LayoutParams.WRAP_CONTENT))
         goldInputCard.addView(goldField, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(54)
+            ViewGroup.LayoutParams.MATCH_PARENT, Ui.scaledDp(54)
         ))
 
         val karatRow = LinearLayout(app)
         karatRow.orientation = LinearLayout.HORIZONTAL
         karatRow.gravity = Gravity.CENTER_VERTICAL
         val karatCap = Ui.text("Karat", 11f, "semibold", Ui.c("text3"))
-        karatRow.addView(karatCap, LinearLayout.LayoutParams(Ui.dp(44), ViewGroup.LayoutParams.WRAP_CONTENT))
+        karatRow.addView(karatCap, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { marginEnd = Ui.dp(8) })
         karatControl = Ui.SegmentedControl(
             listOf(
                 SegOption("24K", "24K"),
                 SegOption("21K", "21K"),
                 SegOption("18K", "18K")
             ),
-            karat, 36
+            karat, 48
         ) { key -> setKarat(key) }
-        karatRow.addView(karatControl, LinearLayout.LayoutParams(0, Ui.dp(36), 1f))
+        karatRow.addView(karatControl, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         goldInputCard.addView(karatRow, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(38)
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = Ui.dp(8) })
-        val presetRow = Ui.hbox(6)
+        val presetRow = FlowLayout(app, 6f)
         for (value in listOf("1", "5", "10", "20")) {
             presetRow.addView(
-                Ui.softButton("${value}g", style = "ghost", heightDp = 32) {
+                Ui.softButton("${value}g", style = "ghost", heightDp = 48) {
                     gramsInput.setText(value)
                     gramsInput.setSelection(gramsInput.text.length)
                 }
@@ -293,9 +295,9 @@ class ConverterScreen(private val app: MainActivity) {
         cmp.addView(offDiffRow.row, Ui.lpMatchWrap())
         fxResults.addView(cmp)
 
-        val fxActions = Ui.hbox(8)
-        fxActions.addView(Ui.softButton("Copy", "content_copy", "outline", 36) { copyResult() })
-        fxActions.addView(Ui.softButton("Share", "share", "outline", 36) { shareResult() })
+        val fxActions = FlowLayout(app, 8f)
+        fxActions.addView(Ui.softButton("Copy", "content_copy", "outline", 48) { copyResult() })
+        fxActions.addView(Ui.softButton("Share", "share", "outline", 48) { shareResult() })
         fxResults.addView(fxActions)
 
         // -------------------------------------------------- Gold results
@@ -350,11 +352,13 @@ class ConverterScreen(private val app: MainActivity) {
             })
             val total = Ui.text("—", 13f, "bold", Ui.c("text"), Gravity.END)
             total.isSingleLine = true
-            row.addView(total, LinearLayout.LayoutParams(Ui.dp(120), ViewGroup.LayoutParams.WRAP_CONTENT))
+            row.addView(total, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = Ui.dp(8) })
             allKaratVals[k] = Pair(total, perGram)
             allK.addView(row, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(34)
-            ))
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { row.minimumHeight = Ui.dp(44) })
         }
         goldResults.addView(allK)
 
@@ -381,7 +385,7 @@ class ConverterScreen(private val app: MainActivity) {
             LinearLayout.LayoutParams(Ui.dp(40), ViewGroup.LayoutParams.WRAP_CONTENT)
         )
         budgetCard.addView(budgetField, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(46)
+            ViewGroup.LayoutParams.MATCH_PARENT, Ui.scaledDp(46)
         ))
         val budgetResult = LinearLayout(app)
         budgetResult.orientation = LinearLayout.HORIZONTAL
@@ -407,9 +411,9 @@ class ConverterScreen(private val app: MainActivity) {
                 body = "Reference price per gram. Jewellers and shops usually quote different buy-back prices."
             )
         )
-        val goldActions = Ui.hbox(8)
-        goldActions.addView(Ui.softButton("Copy", "content_copy", "outline", 36) { copyResult() })
-        goldActions.addView(Ui.softButton("Share", "share", "outline", 36) { shareResult() })
+        val goldActions = FlowLayout(app, 8f)
+        goldActions.addView(Ui.softButton("Copy", "content_copy", "outline", 48) { copyResult() })
+        goldActions.addView(Ui.softButton("Share", "share", "outline", 48) { shareResult() })
         goldResults.addView(goldActions)
 
         emptyNotice = Ui.notice(

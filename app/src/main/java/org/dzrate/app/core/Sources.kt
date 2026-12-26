@@ -1,10 +1,10 @@
 package org.dzrate.app.core
 
 import java.io.ByteArrayOutputStream
-import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
+import java.util.concurrent.ThreadLocalRandom
 import java.util.zip.GZIPInputStream
 
 data class ExdzQuote(val buy: Double, val sell: Double)
@@ -67,29 +67,56 @@ object Sources {
 
     private class HttpStatusException(message: String) : RuntimeException(message)
 
-    fun fetchUrl(
+    /**
+     * Exponential backoff with 0..50% jitter for retry [attempt] (0-based).
+     * Jitter prevents many parallel sync workers from retrying in lockstep.
+     */
+    fun backoffDelayMs(attempt: Int, jitter: Double): Long {
+        val base = 800L shl attempt.coerceIn(0, 8)
+        val extra = (base * 0.5 * jitter.coerceIn(0.0, 1.0)).toLong()
+        return base + extra
+    }
+
+    private fun request(
         url: String,
-        timeoutMs: Int = TIMEOUT_MS,
-        retries: Int = 2,
-        sleepFn: (Long) -> Unit = { Thread.sleep(it) }
+        method: String,
+        body: String?,
+        timeoutMs: Int,
+        retries: Int,
+        sleepFn: (Long) -> Unit,
+        jitterFn: () -> Double
     ): String {
         var last: Exception? = null
         for (attempt in 0..retries) {
             var conn: HttpURLConnection? = null
             try {
                 conn = URL(url).openConnection() as HttpURLConnection
+                if (method == "POST") {
+                    conn.requestMethod = "POST"
+                    conn.doOutput = true
+                }
                 conn.connectTimeout = timeoutMs
                 conn.readTimeout = timeoutMs
                 conn.instanceFollowRedirects = true
                 conn.setRequestProperty("User-Agent", Const.UA)
-                conn.setRequestProperty("Accept", "text/html,application/javascript;q=0.9,*/*;q=0.5")
                 conn.setRequestProperty("Accept-Language", "fr,en;q=0.8")
                 conn.setRequestProperty("Accept-Encoding", "gzip")
+                if (method == "POST") {
+                    conn.setRequestProperty("Content-Type", "application/json")
+                    conn.setRequestProperty("Accept", "application/json")
+                    conn.outputStream.use { it.write((body ?: "").toByteArray(Charsets.UTF_8)) }
+                } else {
+                    conn.setRequestProperty("Accept", "text/html,application/javascript;q=0.9,*/*;q=0.5")
+                }
                 val status = conn.responseCode
                 if (status !in 200..299) throw HttpStatusException("HTTP $status")
                 val encoding = conn.contentEncoding ?: ""
                 val rawStream = conn.inputStream
-                val stream = if (encoding.contains("gzip", ignoreCase = true)) GZIPInputStream(rawStream) else rawStream
+                val stream = if (encoding.contains("gzip", ignoreCase = true)) {
+                    GZIPInputStream(rawStream)
+                } else {
+                    rawStream
+                }
                 val bytes = stream.use { input ->
                     val out = ByteArrayOutputStream()
                     val buf = ByteArray(16 * 1024)
@@ -106,7 +133,7 @@ object Sources {
                 last = e
                 if (attempt < retries) {
                     try {
-                        sleepFn(800L * (1L shl attempt))
+                        sleepFn(backoffDelayMs(attempt, jitterFn()))
                     } catch (_: InterruptedException) {
                         Thread.currentThread().interrupt()
                         break
@@ -119,62 +146,24 @@ object Sources {
         throw ParseException("$url: ${last?.javaClass?.simpleName}: ${last?.message}")
     }
 
+    /** GET a page and return its UTF-8 body with bounded retries and jittered backoff. */
+    fun fetchUrl(
+        url: String,
+        timeoutMs: Int = TIMEOUT_MS,
+        retries: Int = 2,
+        sleepFn: (Long) -> Unit = { Thread.sleep(it) },
+        jitterFn: () -> Double = { ThreadLocalRandom.current().nextDouble() }
+    ): String = request(url, "GET", null, timeoutMs, retries, sleepFn, jitterFn)
+
     /** POST a JSON body and return the response text (used by the public Binance P2P API). */
     fun fetchPostUrl(
         url: String,
         body: String,
         timeoutMs: Int = TIMEOUT_MS,
         retries: Int = 2,
-        sleepFn: (Long) -> Unit = { Thread.sleep(it) }
-    ): String {
-        var last: Exception? = null
-        for (attempt in 0..retries) {
-            var conn: HttpURLConnection? = null
-            try {
-                conn = URL(url).openConnection() as HttpURLConnection
-                conn.requestMethod = "POST"
-                conn.doOutput = true
-                conn.connectTimeout = timeoutMs
-                conn.readTimeout = timeoutMs
-                conn.instanceFollowRedirects = true
-                conn.setRequestProperty("User-Agent", Const.UA)
-                conn.setRequestProperty("Content-Type", "application/json")
-                conn.setRequestProperty("Accept", "application/json")
-                conn.setRequestProperty("Accept-Encoding", "gzip")
-                conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-                val status = conn.responseCode
-                if (status !in 200..299) throw HttpStatusException("HTTP $status")
-                val encoding = conn.contentEncoding ?: ""
-                val rawStream = conn.inputStream
-                val stream = if (encoding.contains("gzip", ignoreCase = true)) GZIPInputStream(rawStream) else rawStream
-                val bytes = stream.use { input ->
-                    val out = ByteArrayOutputStream()
-                    val buf = ByteArray(16 * 1024)
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        out.write(buf, 0, n)
-                    }
-                    out.toByteArray()
-                }
-                if (bytes.isEmpty()) throw ParseException("$url: empty response")
-                return String(bytes, Charsets.UTF_8)
-            } catch (e: Exception) {
-                last = e
-                if (attempt < retries) {
-                    try {
-                        sleepFn(800L * (1L shl attempt))
-                    } catch (_: InterruptedException) {
-                        Thread.currentThread().interrupt()
-                        break
-                    }
-                }
-            } finally {
-                conn?.disconnect()
-            }
-        }
-        throw ParseException("$url: ${last?.javaClass?.simpleName}: ${last?.message}")
-    }
+        sleepFn: (Long) -> Unit = { Thread.sleep(it) },
+        jitterFn: () -> Double = { ThreadLocalRandom.current().nextDouble() }
+    ): String = request(url, "POST", body, timeoutMs, retries, sleepFn, jitterFn)
 
     fun parseNum(text: String?): Double? {
         if (text == null) return null

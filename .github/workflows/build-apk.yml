@@ -41,7 +41,7 @@ jobs:
             exit 1
           fi
           yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" "platforms;android-34" "build-tools;37.0.0"
+          "$SDKMANAGER" "platforms;android-35" "build-tools;37.0.0"
 
       - uses: gradle/actions/setup-gradle@v4
 

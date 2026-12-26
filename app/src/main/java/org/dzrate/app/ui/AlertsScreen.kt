@@ -87,11 +87,11 @@ class AlertsScreen(private val app: MainActivity) {
         field.addView(thresholdInput, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
         val pct = Ui.text("%", 16f, "bold", Ui.c("text3"), Gravity.CENTER)
         field.addView(pct, LinearLayout.LayoutParams(Ui.dp(22), ViewGroup.LayoutParams.WRAP_CONTENT))
-        edit.addView(field, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(52)))
+        edit.addView(field, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.scaledDp(52)))
 
-        val presets = Ui.hbox(6)
+        val presets = FlowLayout(app, 6f)
         for (value in listOf("1", "1.5", "2", "3")) {
-            val btn = Ui.softButton("$value%", style = "ghost", heightDp = 34) {
+            val btn = Ui.softButton("$value%", style = "ghost", heightDp = 48) {
                 thresholdInput.setText(value)
                 onSave()
             }
@@ -99,8 +99,10 @@ class AlertsScreen(private val app: MainActivity) {
         }
         edit.addView(presets, Ui.lpMatchWrap(top = 10))
 
-        saveBtn = Ui.softButton("Save threshold", "check", "primary", 42) { onSave() }
-        saveBtn.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(42))
+        saveBtn = Ui.softButton("Save threshold", "check", "primary", 48) { onSave() }
+        saveBtn.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        )
         edit.addView(saveBtn, Ui.lpMatchWrap(top = 10))
 
         saveStatus = Ui.text("", 11f, "medium", Ui.c("down"))
@@ -160,23 +162,25 @@ class AlertsScreen(private val app: MainActivity) {
         fRow.gravity = Gravity.CENTER_VERTICAL
         levelAssetBtn = Ui.text("EUR", 12.5f, "bold", Ui.c("on_primary_soft"), Gravity.CENTER)
         levelAssetBtn.setPadding(Ui.dp(12), Ui.dp(8), Ui.dp(12), Ui.dp(8))
+        levelAssetBtn.minimumWidth = Ui.dp(48)
+        levelAssetBtn.minimumHeight = Ui.dp(48)
         levelAssetBtn.background = Ui.roundedBg(Ui.c("primary_soft"), 11f)
         levelAssetBtn.isClickable = true
+        levelAssetBtn.isFocusable = true
         levelAssetBtn.contentDescription = tr("Asset")
         fRow.addView(levelAssetBtn, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ))
-        fRow.addView(Ui.spacer())
         levelKindControl = Ui.SegmentedControl(
             listOf(
                 SegOption("above", "Higher"),
                 SegOption("below", "Lower")
             ),
-            formKind, 36
+            formKind, 48
         ) { key ->
             formKind = key
         }
-        fRow.addView(levelKindControl, LinearLayout.LayoutParams(Ui.dp(150), Ui.dp(36)).apply {
+        fRow.addView(levelKindControl, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
             marginStart = Ui.dp(8)
         })
         levelForm.addView(fRow, Ui.lpMatchWrap())
@@ -192,19 +196,20 @@ class AlertsScreen(private val app: MainActivity) {
         levelValueInput.isSingleLine = true
         levelValueInput.background = Ui.roundedBg(Ui.c("surface"), 12f, Ui.c("border"))
         levelValueInput.setPadding(Ui.dp(10), Ui.dp(8), Ui.dp(10), Ui.dp(8))
+        levelValueInput.minimumHeight = Ui.dp(48)
         levelForm.addView(levelValueInput, Ui.lpMatchWrap())
         levelStatus = Ui.text("", 10.5f, "medium", Ui.c("error_text"))
         levelStatus.visibility = View.GONE
         levelForm.addView(levelStatus, Ui.lpMatchWrap(top = 4))
-        val fActions = Ui.hbox(8)
-        fActions.addView(Ui.softButton("Save", "check", "primary", 36) { saveLevelForm() })
-        fActions.addView(Ui.softButton("Cancel", style = "outline", heightDp = 36) {
+        val fActions = FlowLayout(app, 8f)
+        fActions.addView(Ui.softButton("Save", "check", "primary", 48) { saveLevelForm() })
+        fActions.addView(Ui.softButton("Cancel", style = "outline", heightDp = 48) {
             closeLevelForm()
         })
         levelForm.addView(fActions, Ui.lpMatchWrap(top = 8))
         levels.addView(levelForm, Ui.lpMatchWrap(top = 8))
 
-        val addBtn = Ui.softButton("Add level", "add", "tonal", 38) {
+        val addBtn = Ui.softButton("Add level", "add", "tonal", 48) {
             editingLevel = null
             formAssetKey = "EUR"
             formKind = "above"
@@ -334,26 +339,29 @@ class AlertsScreen(private val app: MainActivity) {
                     "${tr(entry.kind)} ${Presenter.fmtG(entry.value)}", 11.5f, "medium",
                     Ui.c("text2"), Gravity.END
                 ),
-                LinearLayout.LayoutParams(Ui.dp(112), ViewGroup.LayoutParams.WRAP_CONTENT)
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { marginStart = Ui.dp(6) }
             )
             row.addView(
-                Ui.iconButton("edit", card = false, sizeDp = 32, contentDesc = tr("Edit level")) {
+                Ui.iconButton("edit", card = false, sizeDp = 48, contentDesc = tr("Edit level")) {
                     editingLevel = Pair(entry.kind, entry.key)
                     formAssetKey = entry.key
                     formKind = entry.kind
                     levelValueInput.setText(Presenter.fmtG(entry.value))
                     openLevelForm()
                 },
-                LinearLayout.LayoutParams(Ui.dp(32), Ui.dp(32)).apply { marginStart = Ui.dp(4) }
+                LinearLayout.LayoutParams(Ui.dp(48), Ui.dp(48)).apply { marginStart = Ui.dp(4) }
             )
             row.addView(
-                Ui.iconButton("delete", card = false, sizeDp = 32, contentDesc = tr("Delete")) {
+                Ui.iconButton("delete", card = false, sizeDp = 48, contentDesc = tr("Delete")) {
                     deleteLevel(entry.kind, entry.key)
                 },
-                LinearLayout.LayoutParams(Ui.dp(32), Ui.dp(32))
+                LinearLayout.LayoutParams(Ui.dp(48), Ui.dp(48))
             )
+            row.minimumHeight = Ui.dp(48)
             levelsHolder.addView(row, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(40)
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ))
         }
     }

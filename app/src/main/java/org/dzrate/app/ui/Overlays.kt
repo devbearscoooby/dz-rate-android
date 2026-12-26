@@ -17,11 +17,11 @@ class ToastView(context: Context, text: String, iconName: String?) : LinearLayou
     init {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        setPadding(Ui.dp(16), 0, Ui.dp(16), 0)
+        setPadding(Ui.dp(16), Ui.dp(8), Ui.dp(16), Ui.dp(8))
         background = Ui.roundedBg(Ui.c("chart_tooltip_bg"), 14f)
         minimumHeight = Ui.dp(44)
         layoutParams = FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(44),
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
             Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
         ).apply { bottomMargin = Ui.dp(80) }
         val fg = Ui.c("chart_tooltip_fg")
@@ -126,7 +126,7 @@ class ChoiceSheet(
             }
             val glp = GridLayout.LayoutParams().apply {
                 width = 0
-                height = Ui.dp(46)
+                height = Ui.dp(48)
                 columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
                 setMargins(Ui.dp(4), Ui.dp(4), Ui.dp(4), Ui.dp(4))
             }

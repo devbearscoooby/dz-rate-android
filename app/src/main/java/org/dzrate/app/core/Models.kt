@@ -69,7 +69,7 @@ object Const {
     val WORLD_RATES_URL = "https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/usd.min.json"
     val BINANCE_P2P_SEARCH = "https://p2p.binance.com/bapi/c2c/v2/friendly/c2c/adv/search"
     val REDOTPAY_URL = "https://www.redotpay.com/"
-    const val UA = "dz-rate/0.0.1 (+local informational rate tracker; polite)"
+    const val UA = "dz-rate/0.0.2 (+local informational rate tracker; polite)"
 
     const val FX_MIN = 0.1
     const val FX_MAX = 5000.0
@@ -252,6 +252,15 @@ fun normalizeExdzTime(value: String?): String? {
     return null
 }
 
+/**
+ * Reject corrupt/implausible observations before they reach storage.
+ *
+ * Bounds: parallel `fx` buy/sell must be within [Const.FX_MIN]..[Const.FX_MAX]
+ * and buy may not exceed sell by more than 2%; `official_fx` values must fall
+ * in [Const.OFFICIAL_MIN]..[Const.OFFICIAL_MAX] (world cross-rates use the
+ * smaller [Const.WORLD_CROSS_MIN]); gold karats are limited to
+ * [Const.GOLD_KARATS] with prices in [Const.GOLD_MIN]..[Const.GOLD_MAX].
+ */
 fun validateObs(obs: Obs) {
     when (obs.assetType) {
         "fx" -> {
@@ -281,6 +290,11 @@ fun validateObs(obs: Obs) {
     }
 }
 
+/**
+ * Validate each gold karat price plus the expected karat ratios: 18K/24K in
+ * 0.68..0.82 and 21K/24K in 0.81..0.94 (wider than 18/24=0.75 and 21/24=0.875
+ * to tolerate rounding and market premiums).
+ */
 fun validateGoldTriplet(prices: Map<Int, Double>) {
     for ((k, v) in prices) {
         validateObs(Obs("gold", "XAU_GRAM", k, "validation", "2020-01-01", v, v, null, ""))

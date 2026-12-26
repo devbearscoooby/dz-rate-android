@@ -9,16 +9,13 @@ import org.dzrate.app.core.dayOrdinal
 import org.dzrate.app.core.ordinalToDay
 import org.dzrate.app.core.todayAlgiers
 import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.nio.channels.FileLock
 import java.text.SimpleDateFormat
-import java.util.Calendar
 import java.util.Date
 import java.util.Locale
-import java.util.TimeZone
-import java.util.zip.GZIPOutputStream
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.locks.ReentrantLock
 
 data class DbRow(
     val id: Long,
@@ -72,52 +69,20 @@ data class DbStats(
     val lastFetch: Map<String, Any?>?
 )
 
+/** Per-source health derived from the recent `fetch_log` rows. */
+data class SourceHealth(
+    val source: String,
+    val consecutiveFailures: Int,
+    val lastSuccess: String?,
+    val lastFailure: String?,
+    val lastError: String?
+) {
+    val degraded: Boolean get() = consecutiveFailures > 0
+}
+
 /** Append-only SQLite store for observations and fetch logs. */
 object Store {
-    private const val SCHEMA_VERSION = 1
-
-    private val SCHEMA = listOf(
-        """CREATE TABLE IF NOT EXISTS observations (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            asset_type TEXT NOT NULL CHECK (asset_type IN ('fx','official_fx','gold')),
-            code TEXT NOT NULL,
-            karat INTEGER,
-            source TEXT NOT NULL,
-            observed_at TEXT NOT NULL,
-            fetch_date TEXT NOT NULL,
-            buy REAL,
-            sell REAL,
-            mid REAL,
-            official REAL,
-            currency TEXT NOT NULL DEFAULT 'DZD',
-            source_url TEXT,
-            fetched_at TEXT NOT NULL,
-            raw_hash TEXT,
-            backfilled INTEGER NOT NULL DEFAULT 0,
-            UNIQUE (asset_type, code, karat, source, observed_at)
-        )""",
-        "CREATE INDEX IF NOT EXISTS idx_obs_lookup ON observations (asset_type, code, source, observed_at)",
-        "CREATE INDEX IF NOT EXISTS idx_obs_series ON observations (asset_type, code, karat, observed_at)",
-        "CREATE INDEX IF NOT EXISTS idx_obs_latest ON observations (asset_type, code, karat, source, observed_at)",
-        "CREATE INDEX IF NOT EXISTS idx_obs_prev ON observations (asset_type, code, source, karat, observed_at)",
-        "CREATE INDEX IF NOT EXISTS idx_obs_daily_fx ON observations (asset_type, code, observed_at) WHERE karat IS NULL",
-        "CREATE INDEX IF NOT EXISTS idx_obs_prev_fx ON observations (asset_type, code, source, observed_at) WHERE karat IS NULL",
-        "CREATE UNIQUE INDEX IF NOT EXISTS ux_obs_key ON observations (asset_type, code, COALESCE(karat, -1), source, observed_at)",
-        """CREATE TABLE IF NOT EXISTS fetch_log (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            started_at TEXT NOT NULL,
-            finished_at TEXT,
-            status TEXT NOT NULL,
-            source TEXT,
-            notes TEXT,
-            http_status INTEGER,
-            error TEXT
-        )""",
-        """CREATE TABLE IF NOT EXISTS meta (
-            key TEXT PRIMARY KEY,
-            value TEXT
-        )"""
-    )
+    private const val FETCH_LOG_SCAN_LIMIT = 500
 
     fun exists(path: String): Boolean = File(path).exists()
 
@@ -131,98 +96,150 @@ object Store {
         try {
             db.enableWriteAheadLogging()
             db.execSQL("PRAGMA synchronous=NORMAL")
+            db.rawQuery("PRAGMA busy_timeout = 5000", null).use { it.moveToFirst() }
         } catch (_: Exception) {
             // Best effort tuning; the database is still usable.
         }
         return db
     }
 
+    private fun schemaVersion(db: SQLiteDatabase): Int {
+        var version = 0
+        db.rawQuery(StoreSchema.USER_VERSION_SQL, null).use { c ->
+            if (c.moveToFirst()) version = c.getInt(0)
+        }
+        return version
+    }
+
     fun initDb(db: SQLiteDatabase) {
-        for (sql in SCHEMA) db.execSQL(sql)
-        db.execSQL("PRAGMA user_version = $SCHEMA_VERSION")
+        val from = schemaVersion(db)
+        val statements = StoreSchema.statementsFor(from)
+        if (statements.isEmpty() && from >= StoreSchema.VERSION) return
+        val ownTransaction = !db.inTransaction()
+        if (ownTransaction) db.beginTransaction()
+        try {
+            for (sql in statements) db.execSQL(sql)
+            if (from != StoreSchema.VERSION) {
+                db.execSQL("PRAGMA user_version = ${StoreSchema.VERSION}")
+            }
+            if (ownTransaction) db.setTransactionSuccessful()
+        } finally {
+            if (ownTransaction) db.endTransaction()
+        }
     }
 
     /** Create missing tables/indexes once; keeps upgraded seed DBs fast. */
     fun ensureSchema(path: String) {
         if (!File(path).exists()) return
+        var db: SQLiteDatabase? = null
         try {
-            val db = open(path)
+            db = open(path)
             try {
-                var version = 0
-                db.rawQuery("PRAGMA user_version", null).use { c ->
-                    if (c.moveToFirst()) version = c.getInt(0)
-                }
-                if (version < SCHEMA_VERSION) initDb(db)
+                if (schemaVersion(db) < StoreSchema.VERSION) initDb(db)
             } finally {
                 db.close()
             }
         } catch (_: Exception) {
+            try {
+                db?.close()
+            } catch (_: Exception) {
+            }
         }
     }
 
-    fun insertObservation(db: SQLiteDatabase, obs: Obs, fetchDate: String, fetchedAt: String, rawHash: String?): Boolean {
-        val stmt = db.compileStatement(
-            """INSERT OR IGNORE INTO observations
-               (asset_type, code, karat, source, observed_at, fetch_date, buy, sell,
-                mid, official, currency, source_url, fetched_at, raw_hash, backfilled)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"""
-        )
+    /**
+     * Integrity check used before backing up or swapping a database: SQLite's
+     * quick_check must report `ok`, the schema version must match, and every
+     * required table/index must exist.
+     */
+    fun validateDbFile(path: String): Boolean {
+        if (!File(path).isFile) return false
+        var db: SQLiteDatabase? = null
+        return try {
+            db = SQLiteDatabase.openDatabase(path, null, SQLiteDatabase.OPEN_READONLY)
+            var quickOk = false
+            db.rawQuery(StoreSchema.QUICK_CHECK_SQL, null).use { c ->
+                quickOk = c.moveToFirst() && c.getString(0).equals("ok", ignoreCase = true)
+            }
+            if (!quickOk) return false
+            if (schemaVersion(db) != StoreSchema.VERSION) return false
+            val tables = HashSet<String>()
+            db.rawQuery(StoreSchema.TABLES_SQL, null).use { c ->
+                while (c.moveToNext()) c.getString(0)?.let { tables.add(it) }
+            }
+            if (!StoreSchema.REQUIRED_TABLES.all { it in tables }) return false
+            val indexes = HashSet<String>()
+            db.rawQuery(StoreSchema.INDEXES_SQL, null).use { c ->
+                while (c.moveToNext()) c.getString(0)?.let { indexes.add(it) }
+            }
+            StoreSchema.REQUIRED_INDEXES.all { it in indexes }
+        } catch (_: Exception) {
+            false
+        } finally {
+            try {
+                db?.close()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun bindObservation(
+        stmt: android.database.sqlite.SQLiteStatement,
+        obs: Obs,
+        fetchDate: String,
+        fetchedAt: String,
+        rawHashOverride: String?
+    ) {
+        stmt.clearBindings()
+        stmt.bindString(1, obs.assetType)
+        stmt.bindString(2, obs.code)
+        if (obs.karat == null) stmt.bindNull(3) else stmt.bindLong(3, obs.karat.toLong())
+        stmt.bindString(4, obs.source)
+        stmt.bindString(5, obs.observedAt)
+        stmt.bindString(6, fetchDate)
+        if (obs.buy == null) stmt.bindNull(7) else stmt.bindDouble(7, obs.buy)
+        if (obs.sell == null) stmt.bindNull(8) else stmt.bindDouble(8, obs.sell)
+        val mid = obs.mid
+        if (mid == null) stmt.bindNull(9) else stmt.bindDouble(9, mid)
+        if (obs.official == null) stmt.bindNull(10) else stmt.bindDouble(10, obs.official)
+        stmt.bindString(11, "DZD")
+        stmt.bindString(12, obs.sourceUrl)
+        stmt.bindString(13, fetchedAt)
+        val hash = rawHashOverride ?: obs.rawHash
+        if (hash.isEmpty()) stmt.bindNull(14) else stmt.bindString(14, hash)
+        stmt.bindLong(15, if (obs.backfilled) 1L else 0L)
+    }
+
+    fun insertObservation(
+        db: SQLiteDatabase,
+        obs: Obs,
+        fetchDate: String,
+        fetchedAt: String,
+        rawHash: String?
+    ): Boolean {
+        val stmt = db.compileStatement(StoreSchema.INSERT_OBSERVATION_SQL)
         try {
-            stmt.clearBindings()
-            stmt.bindString(1, obs.assetType)
-            stmt.bindString(2, obs.code)
-            if (obs.karat == null) stmt.bindNull(3) else stmt.bindLong(3, obs.karat.toLong())
-            stmt.bindString(4, obs.source)
-            stmt.bindString(5, obs.observedAt)
-            stmt.bindString(6, fetchDate)
-            if (obs.buy == null) stmt.bindNull(7) else stmt.bindDouble(7, obs.buy)
-            if (obs.sell == null) stmt.bindNull(8) else stmt.bindDouble(8, obs.sell)
-            val mid = obs.mid
-            if (mid == null) stmt.bindNull(9) else stmt.bindDouble(9, mid)
-            if (obs.official == null) stmt.bindNull(10) else stmt.bindDouble(10, obs.official)
-            stmt.bindString(11, "DZD")
-            stmt.bindString(12, obs.sourceUrl)
-            stmt.bindString(13, fetchedAt)
-            val hash = rawHash ?: obs.rawHash
-            if (hash.isEmpty()) stmt.bindNull(14) else stmt.bindString(14, hash)
-            stmt.bindLong(15, if (obs.backfilled) 1L else 0L)
+            bindObservation(stmt, obs, fetchDate, fetchedAt, rawHash)
             return stmt.executeInsert() != -1L
         } finally {
             stmt.close()
         }
     }
 
-    fun insertMany(db: SQLiteDatabase, obsList: List<Obs>, fetchDate: String, fetchedAt: String): Pair<Int, Int> {
+    fun insertMany(
+        db: SQLiteDatabase,
+        obsList: List<Obs>,
+        fetchDate: String,
+        fetchedAt: String
+    ): Pair<Int, Int> {
         var inserted = 0
         var skipped = 0
         db.beginTransaction()
         try {
-            val stmt = db.compileStatement(
-                """INSERT OR IGNORE INTO observations
-                   (asset_type, code, karat, source, observed_at, fetch_date, buy, sell,
-                    mid, official, currency, source_url, fetched_at, raw_hash, backfilled)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"""
-            )
+            val stmt = db.compileStatement(StoreSchema.INSERT_OBSERVATION_SQL)
             try {
                 for (obs in obsList) {
-                    stmt.clearBindings()
-                    stmt.bindString(1, obs.assetType)
-                    stmt.bindString(2, obs.code)
-                    if (obs.karat == null) stmt.bindNull(3) else stmt.bindLong(3, obs.karat.toLong())
-                    stmt.bindString(4, obs.source)
-                    stmt.bindString(5, obs.observedAt)
-                    stmt.bindString(6, fetchDate)
-                    if (obs.buy == null) stmt.bindNull(7) else stmt.bindDouble(7, obs.buy)
-                    if (obs.sell == null) stmt.bindNull(8) else stmt.bindDouble(8, obs.sell)
-                    val mid = obs.mid
-                    if (mid == null) stmt.bindNull(9) else stmt.bindDouble(9, mid)
-                    if (obs.official == null) stmt.bindNull(10) else stmt.bindDouble(10, obs.official)
-                    stmt.bindString(11, "DZD")
-                    stmt.bindString(12, obs.sourceUrl)
-                    stmt.bindString(13, fetchedAt)
-                    val hash = obs.rawHash
-                    if (hash.isEmpty()) stmt.bindNull(14) else stmt.bindString(14, hash)
-                    stmt.bindLong(15, if (obs.backfilled) 1L else 0L)
+                    bindObservation(stmt, obs, fetchDate, fetchedAt, obs.rawHash)
                     val rowId = stmt.executeInsert()
                     if (rowId != -1L) inserted++ else skipped++
                 }
@@ -237,8 +254,13 @@ object Store {
     }
 
     fun recordFetch(
-        db: SQLiteDatabase, startedAt: String, finishedAt: String,
-        status: String, source: String, notes: String = "", error: String = ""
+        db: SQLiteDatabase,
+        startedAt: String,
+        finishedAt: String,
+        status: String,
+        source: String,
+        notes: String = "",
+        error: String = ""
     ) {
         db.execSQL(
             "INSERT INTO fetch_log (started_at, finished_at, status, source, notes, error) VALUES (?,?,?,?,?,?)",
@@ -246,57 +268,156 @@ object Store {
         )
     }
 
+    private data class LogRow(
+        val source: String,
+        val status: String,
+        val finishedAt: String?,
+        val error: String?,
+        val notes: String?
+    )
+
+    /**
+     * Read the newest [FETCH_LOG_SCAN_LIMIT] fetch_log rows and compute, per
+     * source, the current run of consecutive failures plus the most recent
+     * success/failure timestamps. Healthy sources with no failure streak have
+     * `consecutiveFailures == 0`.
+     */
+    fun sourceHealth(db: SQLiteDatabase): Map<String, SourceHealth> {
+        val bySource = LinkedHashMap<String, MutableList<LogRow>>()
+        db.rawQuery(
+            "SELECT source, status, finished_at, error, notes FROM fetch_log " +
+                "WHERE source IS NOT NULL ORDER BY id DESC LIMIT $FETCH_LOG_SCAN_LIMIT",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val source = c.getString(0) ?: continue
+                val rows = bySource.getOrPut(source) { ArrayList() }
+                if (rows.size < 50) {
+                    rows.add(
+                        LogRow(
+                            source = source,
+                            status = c.getString(1) ?: "",
+                            finishedAt = if (c.isNull(2)) null else c.getString(2),
+                            error = if (c.isNull(3)) null else c.getString(3),
+                            notes = if (c.isNull(4)) null else c.getString(4)
+                        )
+                    )
+                }
+            }
+        }
+        val out = LinkedHashMap<String, SourceHealth>()
+        for ((source, rows) in bySource) {
+            var failures = 0
+            var lastSuccess: String? = null
+            var lastFailure: String? = null
+            var lastError: String? = null
+            for (row in rows) {
+                if (row.status == "ok") {
+                    lastSuccess = row.finishedAt
+                    break
+                }
+                if (lastFailure == null) {
+                    lastFailure = row.finishedAt
+                    lastError = row.error?.takeIf { it.isNotBlank() } ?: row.notes?.takeIf { it.isNotBlank() }
+                }
+                failures++
+            }
+            out[source] = SourceHealth(source, failures, lastSuccess, lastFailure, lastError)
+        }
+        return out
+    }
+
     // -------------------------------------------------------------- backups
+    /**
+     * Copy the live database into [backupDir] after a WAL checkpoint, verify it
+     * with [validateDbFile], compress older plain backups atomically and keep
+     * only the newest [keep] backup files. Returns the new backup path or null
+     * if the source database is missing/invalid (callers must hold [UpdateLock]).
+     */
     fun backupDb(dbPath: String, backupDir: String, keep: Int = 7): String? {
-        if (!File(dbPath).exists()) return null
-        File(backupDir).mkdirs()
+        val sourceFile = File(dbPath)
+        if (!sourceFile.exists()) return null
+        val dir = File(backupDir)
+        if (!dir.exists() && !dir.mkdirs()) return null
+
+        // Flush WAL so the copied main database file is self-contained while the lock is held.
+        var db: SQLiteDatabase? = null
+        try {
+            db = SQLiteDatabase.openDatabase(dbPath, null, SQLiteDatabase.OPEN_READWRITE)
+            db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
+            var quickOk = false
+            db.rawQuery(StoreSchema.QUICK_CHECK_SQL, null).use { c ->
+                quickOk = c.moveToFirst() && c.getString(0).equals("ok", ignoreCase = true)
+            }
+            if (!quickOk) return null
+        } catch (_: Exception) {
+            return null
+        } finally {
+            try {
+                db?.close()
+            } catch (_: Exception) {
+            }
+        }
+        if (!validateDbFile(dbPath)) return null
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US).apply {
             timeZone = Const.ALGIERS
         }.format(Date())
-        var destFile = File(backupDir, "rates.before-$stamp.db")
-        var n = 1
-        while (destFile.exists()) {
-            destFile = File(backupDir, "rates.before-$stamp-$n.db")
-            n++
+        val dest = BackupFiles.uniqueBackupFile(dir, stamp)
+        if (!BackupFiles.atomicCopy(sourceFile, dest)) return null
+        BackupFiles.compressOlder(dir)
+        BackupFiles.rotate(dir, keep)
+        return dest.absolutePath
+    }
+
+    /**
+     * Validate and swap a backup into [dbPath]. The current database is first
+     * backed up into [backupDir]; if that backup fails the restore is aborted.
+     * The candidate is extracted to a temp file in the target directory and
+     * validated (quick_check + schema version + required tables/indexes) before
+     * an atomic rename. Callers must hold [UpdateLock] and close open handles.
+     */
+    fun restoreBackup(
+        dbPath: String,
+        backupFile: File,
+        backupDir: String,
+        keep: Int = 7
+    ): Boolean {
+        if (!backupFile.isFile) return false
+        val target = File(dbPath).absoluteFile
+        if (target.exists() && runCatching { target.canonicalPath == backupFile.canonicalPath }.getOrDefault(false)) {
+            return false
         }
-        // Flush WAL so the copied main database file is consistent while the lock is held.
-        try {
-            val db = SQLiteDatabase.openDatabase(dbPath, null, SQLiteDatabase.OPEN_READWRITE)
+        target.parentFile?.mkdirs()
+        val candidate = File(target.parentFile, target.name + ".restore-candidate")
+        try { candidate.delete() } catch (_: Exception) {}
+        if (!BackupFiles.extractTo(backupFile, candidate)) return false
+        if (!validateDbFile(candidate.absolutePath)) {
+            try { candidate.delete() } catch (_: Exception) {}
+            return false
+        }
+        if (target.exists()) {
+            val previous = backupDb(dbPath, backupDir, keep)
+            if (previous == null) {
+                try { candidate.delete() } catch (_: Exception) {}
+                return false
+            }
+        }
+        // Remove stale WAL/SHM sidecars from the old database before swapping.
+        try { File("${target.path}-wal").delete() } catch (_: Exception) {}
+        try { File("${target.path}-shm").delete() } catch (_: Exception) {}
+        val swapped = if (candidate.renameTo(target)) {
+            true
+        } else {
             try {
-                db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
-            } finally {
-                db.close()
-            }
-        } catch (_: Exception) {
-        }
-        FileInputStream(File(dbPath)).use { input ->
-            FileOutputStream(destFile).use { output ->
-                input.copyTo(output, 64 * 1024)
+                candidate.copyTo(target, overwrite = true)
+                candidate.delete()
+                true
+            } catch (_: Exception) {
+                try { candidate.delete() } catch (_: Exception) {}
+                false
             }
         }
-        val names = File(backupDir).listFiles()
-            ?.filter { it.name.startsWith("rates.before-") }
-            ?.sortedByDescending { it.lastModified() }
-            ?.toMutableList() ?: return destFile.absolutePath
-        // Compress every plain backup except the newest one.
-        for (file in names.drop(1)) {
-            if (!file.name.endsWith(".db")) continue
-            val gz = File(file.parentFile, file.name + ".gz")
-            val mtime = file.lastModified()
-            FileInputStream(file).use { input ->
-                GZIPOutputStream(FileOutputStream(gz)).use { output ->
-                    input.copyTo(output, 64 * 1024)
-                }
-            }
-            gz.setLastModified(mtime)
-            file.delete()
-        }
-        val all = File(backupDir).listFiles()
-            ?.filter { it.name.startsWith("rates.before-") }
-            ?.sortedByDescending { it.lastModified() }
-            ?: return destFile.absolutePath
-        for (file in all.drop(keep)) file.delete()
-        return destFile.absolutePath
+        return swapped
     }
 
     // -------------------------------------------------------------- queries
@@ -390,6 +511,12 @@ object Store {
         return (parallelMid - official) / official * 100.0
     }
 
+    /**
+     * Source precedence: rows are resolved by [Const.SOURCE_PRIORITY] first
+     * (exchangedz > eurodz > ... > world_cross > binance_p2p); any remaining
+     * source is used as a last-resort fallback so a degraded primary never
+     * hides an available quote.
+     */
     fun snapshot(db: SQLiteDatabase, today: String? = null, latestRows: List<DbRow>? = null): Snapshot {
         val rows = latestRows ?: latestBySource(db, today)
         fun pick(assetType: String, code: String, karat: Int? = null): DbRow? {
@@ -437,8 +564,12 @@ object Store {
     }
 
     fun previousDayValues(
-        db: SQLiteDatabase, assetType: String, code: String,
-        karat: Int?, source: String, beforeDay: String
+        db: SQLiteDatabase,
+        assetType: String,
+        code: String,
+        karat: Int?,
+        source: String,
+        beforeDay: String
     ): Double? {
         val karatClause = if (karat == null) "karat IS NULL" else "karat = ?"
         val sql = """SELECT CASE WHEN buy IS NOT NULL AND sell IS NOT NULL THEN (buy + sell) / 2.0
@@ -507,43 +638,92 @@ object Store {
     }
 }
 
-/** Inter-process / in-app sync lock for the database updater. */
+/**
+ * Inter-process / in-app sync lock for the database updater.
+ *
+ * Lock ordering: first acquire the in-process [ReentrantLock] keyed by the
+ * canonical lock-file path, then acquire the OS [FileLock] on the lock file.
+ * [close] releases in reverse order (OS lock/channel, then the in-process
+ * lock). The canonical key ensures relative paths and symlinks contend on the
+ * same in-process mutex.
+ */
 class UpdateLock(path: String) : AutoCloseable {
-    private val raf: RandomAccessFile
-    private val lock: FileLock?
+    private val local: ReentrantLock
+    private var raf: RandomAccessFile? = null
+    private var lock: FileLock? = null
+    private var closed = false
 
     init {
-        val file = File(path)
+        val file = File(path).absoluteFile
         file.parentFile?.mkdirs()
-        raf = RandomAccessFile(file, "rw")
-        val candidate = try {
-            raf.channel.tryLock()
+        val key = try {
+            file.canonicalPath
         } catch (_: Exception) {
-            null
+            file.absolutePath
         }
-        if (candidate == null) {
-            raf.close()
-            throw BusyException("another dz-rate run holds the lock")
-        }
-        lock = candidate
+        local = localLocks.computeIfAbsent(key) { ReentrantLock() }
+        if (!local.tryLock()) throw BusyException("another dz-rate run holds the lock")
         try {
-            raf.setLength(0)
-            raf.write("${android.os.Process.myPid()} ${org.dzrate.app.core.nowAlgiersIso()}\n".toByteArray())
-        } catch (_: Exception) {
+            val opened = RandomAccessFile(file, "rw")
+            raf = opened
+            val candidate = try {
+                opened.channel.tryLock()
+            } catch (_: Exception) {
+                null
+            }
+            if (candidate == null) throw BusyException("another dz-rate run holds the lock")
+            lock = candidate
+            try {
+                opened.setLength(0)
+                val pid = try {
+                    android.os.Process.myPid()
+                } catch (_: Throwable) {
+                    0
+                }
+                opened.write("$pid ${org.dzrate.app.core.nowAlgiersIso()}\n".toByteArray(Charsets.UTF_8))
+            } catch (_: Exception) {
+            }
+        } catch (e: Exception) {
+            try {
+                lock?.release()
+            } catch (_: Exception) {
+            }
+            try {
+                raf?.close()
+            } catch (_: Exception) {
+            }
+            raf = null
+            lock = null
+            try {
+                local.unlock()
+            } catch (_: Exception) {
+            }
+            throw if (e is BusyException) e else BusyException("could not acquire the update lock: ${e.message}")
         }
     }
 
     override fun close() {
+        if (closed) return
+        closed = true
         try {
             lock?.release()
         } catch (_: Exception) {
         }
+        lock = null
         try {
-            raf.close()
+            raf?.close()
+        } catch (_: Exception) {
+        }
+        raf = null
+        try {
+            local.unlock()
         } catch (_: Exception) {
         }
     }
-}
 
-@Suppress("unused")
-private fun unusedKeepPackage(): Class<*> = BusyException::class.java
+    private companion object {
+        // One lock per canonical path for the process lifetime; paths are few
+        // (one per app database) so keeping entries avoids reuse races.
+        private val localLocks = ConcurrentHashMap<String, ReentrantLock>()
+    }
+}
